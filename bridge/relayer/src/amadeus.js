@@ -23,7 +23,16 @@ export class Amadeus {
   order = n => this.get(`/bridge/order/${n}`).then(j => fromBase58(j.order)).catch(e => { if (e.message.endsWith(': not_found')) return null; throw e })
   nonce = () => this.get('/bridge/nonce').then(j => j.nonce)
   received = (chain, contract, n) => this.get(`/bridge/received/${chain}/${contract}/${n}`).then(j => j.received)
-  validatorSet = h => this.get(`/bridge/validator_set/${h}`).then(j => ({ height: j.height, record: fromBase58(j.record) }))
+  //asked for at rooted heights only, where the answer never changes: kept, so a walk back over
+  //many records (evm.js adoptValidatorRecordsUpTo) is not repeated on every round
+  #sets = new Map()
+  validatorSet = async h => {
+    if (!this.#sets.has(h)) {
+      if (this.#sets.size > 5000) this.#sets.clear()
+      this.#sets.set(h, await this.get(`/bridge/validator_set/${h}`).then(j => ({ height: j.height, record: fromBase58(j.record) })))
+    }
+    return this.#sets.get(h)
+  }
   validatorRecord = h => this.get(`/proof/validator_record/${h}`)
   remoteRoot = (chain, h) => this.get(`/bridge/remote_root/${chain}/${h}`).then(j => j.root)
   remoteSet = chain => this.get(`/bridge/remote_set/${chain}`)
@@ -61,10 +70,7 @@ export class Amadeus {
     const order = await this.order(n)
     if (!order) return null
     const seen = await this.proveAtTip(new TextEncoder().encode(`bic:bridge:order:${String(n).padStart(20, '0')}`), order)
-    for (let i = 0; seen && seen.height > (await this.rootedHeight()); i++) {
-      if (i > 60) return null
-      await new Promise(r => setTimeout(r, 1000))
-    }
+    //not rooted yet: null (not final yet), looked at again on the next round
     return (await this.isFinal(seen)) ? order : null
   }
 
