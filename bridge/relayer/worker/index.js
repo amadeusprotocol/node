@@ -174,6 +174,25 @@ export class Relay extends DurableObject {
     }
   }
 
+  //account moves (2026-11-30): every storage entry and the alarm, types kept (bigint tagged)
+  async exportState() {
+    const entries = [...(await this.ctx.storage.list()).entries()]
+    return { entries: tag(entries), alarm: await this.ctx.storage.getAlarm() }
+  }
+
+  //refuses to overwrite a relay that already has work; the old relay must be stopped first
+  async importState(net, { entries, alarm }) {
+    const s = this.ctx.storage
+    const have = await s.list({ prefix: 'q:' })
+    if (have.size) throw new Error(`refusing import: ${have.size} queued deliveries already here`)
+    const rows = untag(entries)
+    for (let i = 0; i < rows.length; i += 100) await s.put(Object.fromEntries(rows.slice(i, i + 100)))
+    this.logs = (await s.get('log')) ?? []
+    this.net = net; await s.put('net', net)
+    await s.setAlarm(Math.max(Date.now() + 1000, alarm ?? 0))
+    return { ok: true, imported: rows.length }
+  }
+
   async alarm() {
     if (!this.net) return
     const err = this.configError()
@@ -204,6 +223,11 @@ export class Relay extends DurableObject {
 
 const json = (body, status = 200) => new Response(JSON.stringify(body, (_, v) => (typeof v === 'bigint' ? v.toString() : v)), { status, headers: { 'content-type': 'application/json' } })
 
+const tag = v => JSON.parse(JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? { $bigint: x.toString() } : x)))
+const untag = v => JSON.parse(JSON.stringify(v), (_, x) => (x && typeof x === 'object' && Object.keys(x).length === 1 && typeof x.$bigint === 'string' ? BigInt(x.$bigint) : x))
+//MIGRATE_TOKEN unset = these routes do not exist
+const migrateAllowed = (req, env) => Boolean(env.MIGRATE_TOKEN) && req.headers.get('authorization') === `Bearer ${env.MIGRATE_TOKEN}`
+
 function pageSettings(net) {
   const n = networks[net]
   const chains = Object.entries(n.chains).filter(([, c]) => live(c)).map(([key, c]) => ({
@@ -232,6 +256,14 @@ export default {
     if (limiter && !(await limiter.limit({ key: ip })).success) return json({ error: 'rate limited, retry in a minute' }, 429)
     if (url.pathname === '/deliver' && req.method === 'POST') {
       try { return json(await relay.deliver(net, await req.json().catch(() => null))) } catch (e) { return json({ error: e.message }, 400) }
+    }
+    if (url.pathname === '/admin/export' && req.method === 'GET') {
+      if (!migrateAllowed(req, env)) return json({ error: 'not found' }, 404)
+      return json(await relay.exportState())
+    }
+    if (url.pathname === '/admin/import' && req.method === 'POST') {
+      if (!migrateAllowed(req, env)) return json({ error: 'not found' }, 404)
+      try { return json(await relay.importState(net, await req.json())) } catch (e) { return json({ error: e.message }, 409) }
     }
     if (url.pathname === '/status') {
       await relay.kick(net)
