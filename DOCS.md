@@ -20,6 +20,7 @@ A Privacy Layer 1 for Agentics /w MatMul-based Useful Proof of Work
 | Resource | Link |
 |----------|------|
 | Website | https://ama.one |
+| Trading | https://amahub.ama.one |
 | Pitchdeck | https://pitchdeck.ama.one |
 | GitHub | https://github.com/amadeusprotocol |
 | Discord | https://discord.gg/Cus2RwrhXB |
