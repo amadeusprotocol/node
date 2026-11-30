@@ -19,7 +19,7 @@ const REFRESH = 16_000
 //longer it lags the closer catching up comes to votes BSC no longer slashes
 const ALERT_AGE = 32_000
 //a long catch-up spreads over several calls, each within a worker invocation's request budget
-const MAX_STEPS = 25
+const MAX_STEPS = 3
 //where to look for epoch blocks; the node tells them by content, so only this needs changing
 //if a BSC hard fork changes the epoch length
 const EPOCH = 1000
@@ -76,8 +76,9 @@ export function bscFinality({ ama, chain, block, rpc, log, sleep }) {
   //vote: h and everything between are final with it (BSC skips direct finality now and then)
   async function finalizing(h) {
     for (let n = h + 1; n <= h + MAX_ANCESTRY; n++) {
-      let b
-      for (let i = 0; !(b = await block(n)); i++) { if (i > 60) return null; await sleep(500) }
+      //not produced yet: not final yet either, looked at again on the next round
+      const b = await block(n)
+      if (!b) return null
       const a = voteAttestationOf(b)
       if (a && a.targetNumber === a.sourceNumber + 1n && Number(a.sourceNumber) >= h) return { f: b, final: Number(a.sourceNumber) }
     }
@@ -110,8 +111,9 @@ export function bscFinality({ ama, chain, block, rpc, log, sleep }) {
     const signing = final >= epoch + switchOffset(await setAt(epoch - EPOCH)) ? epoch : epoch - EPOCH
     const lc = await lightClient()
     const stored = lc.pending != null && final >= lc.pending + switchOffset(await setAt(lc.current)) ? lc.pending : lc.current
-    const headers = []
-    for (let n = h; n <= final; n++) headers.push(rawHeaderOf(await block(n)))
+    const ns = []
+    for (let n = h; n <= final; n++) ns.push(n)
+    const headers = (await Promise.all(ns.map(n => block(n)))).map(rawHeaderOf)
     const args = [chain.name, rawHeaderOf(f), headers.length === 1 ? headers[0] : vecpak(headers)]
     const outside = e => target <= e ? `target ${target} is before set ${e}` : target > e + TRUST_PERIOD ? `set ${e} is past its trust period` : null
     if (sameSet(await setAt(signing), await setAt(stored))) return { args, why: outside(stored) }
@@ -155,8 +157,8 @@ export function bscFinality({ ama, chain, block, rpc, log, sleep }) {
       operators.push(...ops)
     }
     const fresh = []
-    for (const op of operators) {
-      const [key] = await hubCall('getValidatorVoteAddress', [op])
+    //one JSON-RPC batch
+    for (const [key] of await Promise.all(operators.map(op => hubCall('getValidatorVoteAddress', [op])))) {
       if (getBytes(key).length === 48 && !known.has(hexlify(key))) fresh.push(hexlify(key))
     }
     if (fresh.length > 0) {

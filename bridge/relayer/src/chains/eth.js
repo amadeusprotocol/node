@@ -63,7 +63,10 @@ export function ethFinality({ ama, chain, block, rpc, log }) {
     const fin = u.finalized_header
     const top = await rpc('eth_getBlockByHash', [fin.execution_block_hash, false])
     const headers = []
-    for (let n = from ?? Number(top.number); n < Number(top.number); n++) headers.push(rawHeaderOf(await block(n)))
+    //asked for at once: one JSON-RPC batch
+    const ns = []
+    for (let n = from ?? Number(top.number); n < Number(top.number); n++) ns.push(n)
+    headers.push(...(await Promise.all(ns.map(n => block(n)))).map(rawHeaderOf))
     headers.push(rawHeaderOf(top))
     return [chain.name, att, beaconBytes(fin.beacon), branchBytes(u.finality_branch), getBytes(fin.execution_block_hash), branchBytes(fin.execution_branch),
             headers.length === 1 ? headers[0] : vecpak(headers), committee, bits, sig, String(u.signature_slot), ...next]
@@ -125,5 +128,6 @@ export function ethFinality({ ama, chain, block, rpc, log }) {
   }
 
   //Ethereum finalizes a block ~13-19 min after it: look again each minute
-  return { rootArgs, sync, trust, finalizedNumber, updateMethod: 'eth_update', finalWaitMs: 60_000 }
+  //orders are proven at the finalized block: its root is stored with that one header
+  return { rootArgs, sync, trust, finalizedNumber, proofBlock: finalizedNumber, updateMethod: 'eth_update', finalWaitMs: 60_000 }
 }

@@ -13,8 +13,6 @@ import { retryRateLimited } from '../evm.js'
 
 const WAIT_MS = 300_000
 const FINAL_WAIT_MS = 60_000
-//a public RPC's backends trail each other by a block or two
-const HEAD_LAG = 3
 
 export const quantity = n => `0x${Number(n).toString(16)}`
 
@@ -31,7 +29,8 @@ export function parentDelivery({ chain, parentChain, parent, ama, log, method, c
 
   /// `todo`: [{it, packed, ev}] not received yet; pushes onto `failed` what waits or failed
   async function deliver(todo, failed) {
-    const head = Number(await prpc('eth_blockNumber', [])) - HEAD_LAG
+    //the parent's finalized block: its root is then stored with one header (chains/eth.js)
+    const head = await eth.finalizedNumber()
     const fresh = []
     for (const p of todo.filter(p => !p.it.parent)) {
       try {
@@ -46,7 +45,7 @@ export function parentDelivery({ chain, parentChain, parent, ama, log, method, c
       //what `prepare` found at `head` stays in the parent's storage for good: proven at the head as it
       //is now, so slow preparation cannot outlast an RPC's proof window
       const slots = [...new Set(fresh.flatMap(x => x.r.slots))]
-      const at = Math.max(head, Number(await prpc('eth_blockNumber', [])) - HEAD_LAG)
+      const at = head
       const proof = await prpc('eth_getProof', [contract, slots, quantity(at)])
       const account = hexlify(vecpak(proof.accountProof.map(x => getBytes(x))))
       for (const { p, r } of fresh) {

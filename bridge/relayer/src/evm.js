@@ -112,21 +112,21 @@ export function createEvmChain({ key, chain, ama, privateKey, paysForDeliveryToA
     const need = await bridge.receiveOrderWithConsensus.estimateGas(...args, { value: o.gasDrop, gasPrice: price })
     if (need > limit) throw new Error(`amadeus order ${n} needs ${need} gas, priced for ${limit}: not for the relay (the recipient can claim it)`)
     const tx = await bridge.receiveOrderWithConsensus(...args, { value: o.gasDrop, gasPrice: price, gasLimit: limit })
-    const receipt = await tx.wait()
-    for (let i = 0; (await finalizedHead()) < receipt.blockNumber; i++) {
-      if (i > 60) throw new Error(`amadeus order ${n} delivery ${tx.hash} not final yet`)
-      await sleep(1000)
-    }
-    if (!(await receivedAt(n, FINAL))) throw new Error(`amadeus order ${n} delivery ${tx.hash} was reorged out`)
+    await tx.wait()
     log(key, 'delivered amadeus', n, hexlify(o.recipient), o.outputAmount, 'tip', o.gasDropFee, 'gas drop', o.gasDrop, tx.hash)
+    //final on this chain only later: the next attempt returns at the first check once it is, and a
+    //reorg that dropped it shows as not received there, so it is delivered again
+    if (!(await receivedAt(n, FINAL))) throw new Error(`amadeus order ${n} delivery ${tx.hash} sent, not final yet`)
   }
 
+  //the ranges are asked for at once: the provider sends them as one JSON-RPC batch (one subrequest)
   async function findTippedOrders(fromBlock, toBlock) {
+    const ranges = []
+    for (let a = fromBlock; a <= toBlock; a += LOG_QUERY_BLOCKS) ranges.push([a, Math.min(a + LOG_QUERY_BLOCKS - 1, toBlock)])
+    const pages = await retryRateLimited(() => Promise.all(ranges.map(([a, b]) => bridge.queryFilter(bridge.filters.OrderCreated(), a, b))))
     const out = []
-    for (let a = fromBlock; a <= toBlock; a += LOG_QUERY_BLOCKS) {
-      for (const ev of await retryRateLimited(() => bridge.queryFilter(bridge.filters.OrderCreated(), a, Math.min(a + LOG_QUERY_BLOCKS - 1, toBlock)))) {
-        if (paysForDeliveryToAmadeus(unpackOrder(getBytes(ev.args.order)))) out.push({ n: Number(ev.args.nonce), block: ev.blockNumber })
-      }
+    for (const ev of pages.flat()) {
+      if (paysForDeliveryToAmadeus(unpackOrder(getBytes(ev.args.order)))) out.push({ n: Number(ev.args.nonce), block: ev.blockNumber })
     }
     return out
   }
@@ -173,9 +173,17 @@ export function createEvmChain({ key, chain, ama, privateKey, paysForDeliveryToA
     //public RPCs prove only near the head: proofs are taken there and kept with the order (returned
     //with it as failed, so the queue stores them) until Amadeus stores that block's root, once the
     //chain finalized it (BSC: seconds; Ethereum: ~15 min)
-    const fresh = todo.filter(p => !p.it.proof)
+    let fresh = todo.filter(p => !p.it.proof)
+    //where the finality module wants proofs (Ethereum: its finalized block, so a root needs one
+    //header); else the head, the only block some public RPCs prove (BSC)
+    const h = fresh.length === 0 ? null : finality.proofBlock ? await finality.proofBlock() : await head()
     if (fresh.length > 0) {
-      const h = await head()
+      //an order after that block is not in its state yet: it waits for finality to pass it
+      for (const p of fresh.filter(p => p.it.block > h)) failed.push({ ...p.it, error: `order ${p.it.n} at ${p.it.block}, ${chain.name} final at ${h}: waiting`, wait: finality.finalWaitMs })
+      fresh = fresh.filter(p => p.it.block <= h)
+      todo.splice(0, todo.length, ...todo.filter(p => p.it.proof || p.it.block <= h))
+    }
+    if (fresh.length > 0) {
       const proof = await rpc('eth_getProof', [chain.bridge, fresh.map(p => slot(p.it.n)), `0x${h.toString(16)}`])
       const account = hexlify(vecpak(proof.accountProof.map(x => getBytes(x))))
       fresh.forEach((p, i) => { p.it.proof = { h, account, storage: hexlify(vecpak(proof.storageProof[i].proof.map(x => getBytes(x)))) } })

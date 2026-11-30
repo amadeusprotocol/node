@@ -12,11 +12,24 @@ import networks, { live } from '../src/networks.js'
 import { createRelay } from '../src/core.js'
 
 const SWEEP_MS = 5 * 60_000
+//Workers Free allows 50 subrequests per invocation (each alarm and each request is one). Every
+//fetch is counted; a step starts only while there is room, and past HARD a fetch fails (that step is
+//retried on the next alarm, a second later). The sweep and the queues carry on across alarms.
+const SUBREQUESTS_HARD = 47
+const SUBREQUESTS_ROOM = 30
+let used = 0
+const realFetch = globalThis.fetch.bind(globalThis)
+globalThis.fetch = (...a) => (++used > SUBREQUESTS_HARD ? Promise.reject(new Error('subrequest budget spent')) : realFetch(...a))
+const fresh = () => { used = 0 }
+const room = () => used < SUBREQUESTS_ROOM
+const spent = () => used >= SUBREQUESTS_HARD
+const NEXT_MS = 1000
+
 const MAX_QUEUE = 500
 const RETRY_MAX_MS = 3_600_000
 //per chain and per alarm: a backlog drains over several alarms, each within an invocation's request budget
-const MAX_PER_ALARM = 20
-const AMA_SCAN = 50
+const MAX_PER_ALARM = 5
+const AMA_SCAN = 4
 const SCAN_BLOCKS = 20_000
 const WAKE_MS = 10_000
 const STATUS_MS = 3_000
@@ -55,11 +68,13 @@ export class Relay extends DurableObject {
   }
 
   async kick(net) {
+    fresh()
     await this.use(net)
     if (!this.configError() && !(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + 1000)
   }
 
   async deliver(net, req) {
+    fresh()
     await this.use(net)
     const s = this.ctx.storage
     const err = this.configError()
@@ -91,6 +106,7 @@ export class Relay extends DurableObject {
   }
 
   async status(net) {
+    fresh()
     await this.use(net)
     if (this.statusCache && Date.now() - this.statusCache.at < STATUS_MS) return this.statusCache.value
     const value = await this.freshStatus(net)
@@ -156,6 +172,7 @@ export class Relay extends DurableObject {
     const now = Date.now()
     const due = [...(await this.ctx.storage.list({ prefix: 'q:' })).entries()].filter(([, v]) => v.due <= now)
     for (const [key, item] of due.filter(([k]) => k.startsWith('q:amadeus:')).slice(0, MAX_PER_ALARM)) {
+      if (!room()) return
       try {
         if (!(await this.relay.deliverIfTipped(item.n))) this.note('amadeus order', item.n, 'not tipped for this relay')
         await this.ctx.storage.delete(key)
@@ -164,6 +181,7 @@ export class Relay extends DurableObject {
     for (const c of Object.values(this.relay.chains)) {
       const batch = due.filter(([k]) => k.startsWith(`q:${c.key}:`)).slice(0, MAX_PER_ALARM)
       if (batch.length === 0) continue
+      if (!room()) return
       try {
         const failed = new Map((await c.deliverToAmadeus(batch.map(([, v]) => v))).map(f => [f.n, f]))
         await this.ctx.storage.delete(batch.filter(([, v]) => !failed.has(v.n)).map(([k]) => k))
@@ -175,31 +193,50 @@ export class Relay extends DurableObject {
   }
 
   async alarm() {
+    fresh()
     if (!this.net) return
     const err = this.configError()
     if (err) return this.note('not running:', err)
     const s = this.ctx.storage
     let sweepAt = (await s.get('sweepAt')) ?? 0
-    if (Date.now() >= sweepAt) {
-      for (const c of Object.values(this.relay.chains)) {
-        await this.step(`${c.key} amadeus set`, () => c.adoptNewAmadeusValidatorRecord())
-        await this.step(`${c.key} light client`, () => c.syncAmadeusLightClient())
-        await this.step(`${c.key} scan`, () => this.scanChain(c))
+    //the sweep: per chain its validator set, light client and order scan, one step at a time,
+    //resumed where it stopped (sweepStep) on the next alarm while there is no room left
+    let step = await s.get('sweepStep')
+    if (step === undefined && Date.now() >= sweepAt) step = 0
+    if (step !== undefined) {
+      const steps = Object.values(this.relay.chains).flatMap(c => [
+        [`${c.key} amadeus set`, () => c.adoptNewAmadeusValidatorRecord()],
+        [`${c.key} light client`, () => c.syncAmadeusLightClient()],
+        [`${c.key} scan`, () => this.scanChain(c)],
+      ])
+      while (step < steps.length && room()) {
+        const [name, f] = steps[step]
+        //a step cut short by the budget is run again, not skipped
+        if (!(await this.step(name, f)) && spent()) break
+        step++
+        await s.put('sweepStep', step)
       }
-      await s.put('scanAma', true)
-      sweepAt = Date.now() + SWEEP_MS
-      await s.put('sweepAt', sweepAt)
+      if (step >= steps.length) {
+        await s.delete('sweepStep')
+        step = undefined
+        await s.put('scanAma', true)
+        sweepAt = Date.now() + SWEEP_MS
+        await s.put('sweepAt', sweepAt)
+      }
     }
     if (await s.get('scanAma')) {
       let caughtUp = false
-      await this.step('amadeus scan', async () => { caughtUp = await this.findTippedAmadeusOrders() })
+      while (room() && !caughtUp) {
+        if (!(await this.step('amadeus scan', async () => { caughtUp = await this.findTippedAmadeusOrders() }))) break
+      }
       if (caughtUp) await s.delete('scanAma')
     }
-    await this.work()
+    if (room()) await this.work()
     const queued = [...(await s.list({ prefix: 'q:' })).values()].map(v => v.due)
-    const soon = (await s.get('scanAma')) ? [Date.now()] : []
-    await s.setAlarm(Math.max(Date.now() + 1000, Math.min(sweepAt, ...queued, ...soon)))
+    const soon = step !== undefined || (await s.get('scanAma')) ? [Date.now() + NEXT_MS] : []
+    await s.setAlarm(Math.max(Date.now() + NEXT_MS, Math.min(sweepAt, ...queued, ...soon)))
   }
+
 }
 
 const json = (body, status = 200) => new Response(JSON.stringify(body, (_, v) => (typeof v === 'bigint' ? v.toString() : v)), { status, headers: { 'content-type': 'application/json' } })
