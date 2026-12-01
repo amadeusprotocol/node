@@ -1,0 +1,36 @@
+# Dependabot for amadeusprotocol/node
+# Opens PRs only. Nothing is merged automatically: CI must pass and a human merges.
+# Version bumps are grouped weekly to avoid PR floods; security fixes come as soon as published.
+version: 2
+updates:
+  # Elixir / Hex (ex/mix.lock). Git dependencies in mix.lock are NOT covered.
+  - package-ecosystem: "mix"
+    directory: "/ex"
+    schedule: { interval: "weekly", day: "monday" }
+    open-pull-requests-limit: 5
+    groups:
+      hex-minor-patch:
+        update-types: ["minor", "patch"]
+
+  # Rust NIFs (ex/native/rdb/Cargo.lock)
+  - package-ecosystem: "cargo"
+    directory: "/ex/native/rdb"
+    schedule: { interval: "weekly", day: "monday" }
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-patch:
+        update-types: ["minor", "patch"]
+
+  # Bridge relayer (bridge/relayer/package-lock.json)
+  - package-ecosystem: "npm"
+    directory: "/bridge/relayer"
+    schedule: { interval: "weekly", day: "monday" }
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        update-types: ["minor", "patch"]
+
+  # Keep the GitHub Actions in the workflows up to date (and pinned)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule: { interval: "monthly" }
