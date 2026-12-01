@@ -1,0 +1,58 @@
+# Dependency vulnerability scan (SWIFT CSCF 2.7) for amadeusprotocol/node.
+# Report-only: reads lockfiles, changes no code. Fails on high/critical advisories.
+name: Dependency audit
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"   # every Monday 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: cargo audit (ex/native/rdb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked
+      # --deny warnings would also fail on "unsound"/"unmaintained"; start without it
+      - run: cargo audit -f ex/native/rdb/Cargo.lock
+      - run: cargo audit -f contract_samples/riscv/Cargo.lock
+
+  npm:
+    name: npm audit (bridge/relayer)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      # production dependencies must be clean of high/critical
+      - run: npm audit --package-lock-only --omit=dev --audit-level=high
+        working-directory: bridge/relayer
+      # dev tooling: report, don't fail the build
+      - run: npm audit --package-lock-only --audit-level=high || true
+        working-directory: bridge/relayer
+
+  elixir:
+    name: mix audit (ex)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"      # align with build.Dockerfile when OTP 29 is available here
+          elixir-version: "1.19"
+      - run: mix local.hex --force && mix archive.install hex mix_audit --force
+        working-directory: ex
+      - run: mix deps.get --only prod
+        working-directory: ex
+      - run: mix hex.audit        # retired Hex packages
+        working-directory: ex
+      - run: mix deps.audit       # known vulnerabilities (Hex packages only, not git deps)
+        working-directory: ex
