@@ -65,9 +65,9 @@ const backoff = {}
 let lastSync = 0
 for (;;) {
   const steps = [['amadeus', fromAmadeus], ['retries', retries]]
-  for (const c of Object.values(relay.chains)) steps.push([`${c.key} set`, c.adoptNewAmadeusValidatorRecord], [`${c.key}->amadeus`, toAmadeus(c)])
+  for (const c of Object.values(relay.chains)) steps.push([`${c.key} set`, c.keepAmadeusSet], [`${c.key}->amadeus`, toAmadeus(c)])
   if (Date.now() - lastSync > SYNC_MS) {
-    for (const c of Object.values(relay.chains)) steps.push([`${c.key} light client`, c.syncAmadeusLightClient])
+    for (const c of Object.values(relay.chains)) steps.push([`${c.key} light client`, c.keepLightClient])
     lastSync = Date.now()
   }
   for (const [name, step] of steps) {

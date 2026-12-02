@@ -93,6 +93,31 @@ export function createEvmChain({ key, chain, ama, privateKey, paysForDeliveryToA
     if ((await ama.validatorSet(rooted)).height > Number(await lc.setHeight())) await adoptValidatorRecordsUpTo(rooted)
   }
 
+  //the sweep's step for this chain's Amadeus light client. Each validator set it adopts is two
+  //transactions (~1.2M gas: the consensus, then the record) and Amadeus starts one every 100,000
+  //heights (testnet, Dec 2026: ~7 a day, 0.68 POL a day on Amoy at 80 gwei), paid whether or not
+  //anything is bridged. A delivery adopts every set its proof needs (deliverAmadeusOrder), and the
+  //node serves validator records back to the bridge's start, so the light client may fall behind
+  //for as long as the chain is idle: the sweep steps it only past chain.setLagMax sets (null: never)
+  async function keepAmadeusSet() {
+    if (chain.setLagMax == null) return
+    const { set, latest } = await amadeusSetLag()
+    if (latest - set > chain.setLagMax * AMADEUS_EPOCH_BLOCKS) await adoptNewAmadeusValidatorRecord()
+  }
+
+  //the sweep's step for Amadeus's light client of this chain (paid in AMA). BSC is kept current
+  //(keepCurrent also teaches Amadeus vote keys as they are registered: missed, fast finality cannot
+  //be verified). Others are synced by the delivery that needs a root (deliverToAmadeus), and here
+  //only once chain.lightClientLagMax periods behind (0: every sweep), well inside what a beacon node
+  //serves to catch up from
+  async function keepLightClient() {
+    if (finality.keepCurrent) return finality.keepCurrent()
+    if (!chain.lightClientLagMax) return finality.sync()
+    const t = await finality.trust()
+    if (t.via || t.receiveOnly || !(t.age > chain.lightClientLagMax)) return t
+    return finality.sync()
+  }
+
   async function deliverAmadeusOrder(n, packed, o) {
     //done only once final on this chain: a reorg could drop a delivery seen at the head
     if (await receivedAt(n, FINAL)) return
@@ -222,9 +247,9 @@ export function createEvmChain({ key, chain, ama, privateKey, paysForDeliveryToA
 
   //a chain Amadeus cannot verify yet (inbound: false, Base): the relay only delivers to it
   if (chain.inbound === false) {
-    return { key, name: chain.name, head, finalizedHead, gasPrice, l1Fee, adoptNewAmadeusValidatorRecord, amadeusSetLag, syncAmadeusLightClient: async () => ({}), lightClientTrust: async () => ({ receiveOnly: true }),
+    return { key, name: chain.name, head, finalizedHead, gasPrice, l1Fee, adoptNewAmadeusValidatorRecord, keepAmadeusSet, amadeusSetLag, syncAmadeusLightClient: async () => ({}), keepLightClient: async () => ({}), lightClientTrust: async () => ({ receiveOnly: true }),
              deliverAmadeusOrder, findTippedOrders: async () => [], orderCreatedBy: async () => null, deliverToAmadeus: async () => [] }
   }
-  return { key, name: chain.name, head, finalizedHead, gasPrice, l1Fee, adoptNewAmadeusValidatorRecord, amadeusSetLag, syncAmadeusLightClient: () => (finality.keepCurrent ?? finality.sync)(), lightClientTrust: () => finality.trust(),
+  return { key, name: chain.name, head, finalizedHead, gasPrice, l1Fee, adoptNewAmadeusValidatorRecord, keepAmadeusSet, amadeusSetLag, syncAmadeusLightClient: () => (finality.keepCurrent ?? finality.sync)(), keepLightClient, lightClientTrust: () => finality.trust(),
            deliverAmadeusOrder, findTippedOrders, orderCreatedBy, deliverToAmadeus }
 }

@@ -19,7 +19,11 @@
 //   (ama)ListFrom        the first order nonce the site lists (older ones were test orders)
 //   gasDrop(Ama)         the gas drop the site offers when the recipient could not pay for ~2 txs
 //   maxGasDrop(Ama)      largest gas drop the relay funds (chain wei / AMA base units)
-const chain = c => ({ bridge: '', lightClient: '', wama: '', from: '', trustEpoch: '', amaPerGasCoin: '', deliveryGas: 800000, maxGasDrop: '1000000000000000', gasDrop: '0.0001', ...c })
+const chain = c => ({ bridge: '', lightClient: '', wama: '', from: '', trustEpoch: '', amaPerGasCoin: '', deliveryGas: 800000, maxGasDrop: '1000000000000000', gasDrop: '0.0001',
+  //light clients are stepped by the delivery that needs them, not every sweep (evm.js keepAmadeusSet,
+  //keepLightClient): setLagMax null = never by the sweep (0 = every sweep), lightClientLagMax = the
+  //Ethereum periods Amadeus's light client may fall behind before the sweep syncs it
+  setLagMax: null, lightClientLagMax: 7, ...c })
 
 export default {
   mainnet: {

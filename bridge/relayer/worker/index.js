@@ -205,8 +205,9 @@ export class Relay extends DurableObject {
     if (step === undefined && Date.now() >= sweepAt) step = 0
     if (step !== undefined) {
       const steps = Object.values(this.relay.chains).flatMap(c => [
-        [`${c.key} amadeus set`, () => c.adoptNewAmadeusValidatorRecord()],
-        [`${c.key} light client`, () => c.syncAmadeusLightClient()],
+        //neither is stepped every sweep: a delivery brings both as far as it needs (evm.js keepAmadeusSet, keepLightClient)
+        [`${c.key} amadeus set`, () => c.keepAmadeusSet()],
+        [`${c.key} light client`, () => c.keepLightClient()],
         [`${c.key} scan`, () => this.scanChain(c)],
       ])
       while (step < steps.length && room()) {
