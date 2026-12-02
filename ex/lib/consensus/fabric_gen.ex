@@ -229,10 +229,35 @@ defmodule FabricGen do
     end
   end
 
+  #a slash entry the set signed with a quorum (masked) replaces an unrooted,
+  #unmasked sibling at the same height: a block released once the motion is
+  #under way must not void it. rewind onto the rooted parent; proc_entries
+  #then applies the masked entry (it sorts first). once per masked entry, and
+  #the sibling is stored again: if the masked entry does not apply on the
+  #parent, the sibling comes back and stays
+  def prefer_quorum_sibling() do
+    rooted = DB.Chain.rooted_tip_entry()
+    height = rooted.header.height + 1
+    with applied when is_binary(applied) <- DB.Entry.by_height_in_main_chain(height),
+         %{} = applied_entry <- DB.Entry.by_hash(applied),
+         false <- !!applied_entry[:mask],
+         set = DB.Chain.validator_set_for_height(height),
+         %{} = masked <- Enum.find(DB.Entry.by_height(height), fn(e)->
+           e.hash != applied and e.header.prev_hash == rooted.hash and e.header.prev_slot == rooted.header.slot
+             and !!e[:mask] and BLS12AggSig.quorum?(e, set)
+         end),
+         false <- :persistent_term.get({FabricGen, :preferred_sibling}, nil) == masked.hash do
+      :persistent_term.put({FabricGen, :preferred_sibling}, masked.hash)
+      IO.puts "🔁 quorum slash entry #{Base58.encode(masked.hash)} replaces unrooted #{Base58.encode(applied)} at #{height}"
+      DB.Chain.rewind(rooted.hash) && DB.Entry.insert(applied_entry)
+    end
+  end
+
   def proc_entries() do
     softfork_hash = :persistent_term.get(SoftforkHash, [])
     softfork_deny_hash = :persistent_term.get(SoftforkDenyHash, [])
 
+    prefer_quorum_sibling()
     cur_entry = DB.Chain.tip_entry()
     cur_slot = cur_entry.header.slot
     height = cur_entry.header.height
@@ -323,7 +348,13 @@ defmodule FabricGen do
             and !signer_in_consensus?(hash, Claim.hash(claim), set, seed.pk)
         end)
         #the group's choice, only once there is something to sign
-        seeds = if seeds != [] and ReplicaGen.choose(height, hash) do seeds else [] end
+        seeds = cond do
+          seeds == [] -> []
+          ReplicaGen.choose(height, hash) -> seeds
+          true ->
+            warn_once({:retro_attest_refused, height, hash}, "🔁 ⚠️  group holds another value at #{height}, not attesting #{Base58.encode(hash)}")
+            []
+        end
         attestations = Enum.map(seeds, fn(seed)->
           attestation = Attestation.sign(seed.seed, claim)
           DB.Attestation.put(attestation, height)
@@ -337,6 +368,13 @@ defmodule FabricGen do
           peers = Application.fetch_env!(:ama, :seedanrs_as_peers)
           send(NodeGen.get_socket_gen(), {:send_to, peers, msg})
         end
+    end
+  end
+
+  defp warn_once(key, msg) do
+    if :persistent_term.get({FabricGen, :last_warn}, nil) != key do
+      :persistent_term.put({FabricGen, :last_warn}, key)
+      IO.puts msg
     end
   end
 

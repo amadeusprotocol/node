@@ -97,8 +97,9 @@ defmodule SpecialMeetingGen do
     {:noreply, state}
   end
 
-  defp start_slash_motion(mpk, state, type) do
-    height = DB.Chain.height()
+  defp start_slash_motion(mpk, state, type, parent \\ nil) do
+    parent = parent || DB.Chain.tip_entry()
+    height = parent.header.height
     epoch = div(height + 1, 100_000)
     set = DB.Chain.validator_set_for_height(height + 1)
     validators = ValidatorSet.active(set)
@@ -110,7 +111,7 @@ defmodule SpecialMeetingGen do
     end)
 
     motion = %{
-      type: type, mpk: mpk, epoch: epoch, height: height, parent_hash: DB.Chain.tip(),
+      type: type, mpk: mpk, epoch: epoch, height: height, parent_hash: parent.hash,
       validator_set: set, validators: validators, my_validators: my_validators,
       state: :gather_tx_sigs, attempts: 0,
       tx: %{tx: nil, aggsig: aggsig},
@@ -121,11 +122,19 @@ defmodule SpecialMeetingGen do
 
   # Discard a motion if its signer context changes. An entry motion also pins
   # its parent, so replies cannot be combined across competing/replaced blocks.
+  # An entry motion outlives an unrooted sibling of the slot it replaces (the
+  # accused releasing its block once the motion is under way): only a block
+  # rooted at that height, or a rewind past the parent, ends it.
+  def motion_current?(st = %{type: :entry}) do
+    div(st.height + 1, 100_000) == st.epoch and
+      DB.Entry.in_chain(st.parent_hash) and
+      (DB.Chain.rooted_height() || 0) <= st.height and
+      DB.Chain.validator_set_for_height(st.height + 1) == st.validator_set
+  end
   def motion_current?(st) do
     height = DB.Chain.height() + 1
     div(height, 100_000) == st.epoch and
-      DB.Chain.validator_set_for_height(height) == st.validator_set and
-      (st.type == :tx or DB.Chain.tip() == st.parent_hash)
+      DB.Chain.validator_set_for_height(height) == st.validator_set
   end
 
   def tick(state) do
@@ -149,7 +158,7 @@ defmodule SpecialMeetingGen do
       st.type == :entry and st.state == :gather_tx_sigs and BLS12AggSig.quorum?(st.tx.aggsig) ->
         case build_slash_entry(st) do
           nil ->
-            IO.puts "🔴 already signed a different slash entry at this height, dropping motion"
+            IO.puts "🔴 slash entry not built (height taken or slot filled), dropping motion"
             Map.delete(state, :slash_trainer)
           {entry, aggsig} ->
             state = put_in(state, [:slash_trainer, :entry, :entry], entry)
@@ -169,6 +178,10 @@ defmodule SpecialMeetingGen do
           |> Map.put(:signature, st.entry.aggsig.aggsig)
         IO.inspect entry, limit: 1111111111, printable_limit: 1111111111
         DB.Entry.insert(entry)
+        msg = NodeProto.event_entry(Entry.pack_for_net(entry))
+        NodeGen.broadcast(msg)
+        send(NodeGen.get_socket_gen(), {:send_to, Application.fetch_env!(:ama, :seedanrs_as_peers), msg})
+        send(NodeGen, :signal_tips_change)
         Map.delete(state, :slash_trainer)
 
       st.state == :gather_entry_sigs ->
@@ -201,35 +214,43 @@ defmodule SpecialMeetingGen do
           %{hash: hash, mpk: mpk} -> {ReplicaGen.get_candidate(hash)[:entry], mpk}
           _ -> {nil, nil}
         end
+        tip = DB.Chain.tip()
         case stored do
           {%{header: %{prev_hash: prev}} = e, mpk} when prev == cur_entry.hash and mpk == st.mpk -> e
+          _ when tip != cur_entry.hash -> nil
           _ ->
             txs = [build_slash_tx(sk, st.mpk, st.epoch, st.tx.aggsig.aggsig, st.tx.aggsig.mask, length(ValidatorSet.roster(st.validator_set)))]
-            e = Entry.build_next(sk, cur_entry, txs)
-            hash = ReplicaGen.put_candidate(e, :slash, st.mpk)
-            MnesiaKV.merge_override(ReplicaKV, "slash_entry", %{hash: hash, mpk: st.mpk})
-            e
+            #the slot's block may land while we build: the chain moved, no candidate
+            case (try do Entry.build_next(sk, cur_entry, txs) rescue _ -> nil end) do
+              nil -> nil
+              e ->
+                hash = ReplicaGen.put_candidate(e, :slash, st.mpk)
+                MnesiaKV.merge_override(ReplicaKV, "slash_entry", %{hash: hash, mpk: st.mpk})
+                e
+            end
         end
       _ -> nil
     end
   end
 
-  #the group holds a slash value at the next height, on our tip, with no
-  #motion carrying it: the motion expired, its node crashed, or the replica
-  #running it is gone (its entry came to us with the promises). the leader
-  #resumes it: build_slash_entry has the group choose it again before
-  #signing, then signatures are gathered as for any entry motion. an outside
-  #carrier's slash entry (:slash_ext) is resumed the same way: the pack signs
-  #it itself and gathers like for its own. nil when there is none
+  #the group holds a slash value at the height above the rooted tip, on it,
+  #with no motion carrying it: the motion expired, its node crashed, or the
+  #replica running it is gone (its entry came to us with the promises). the
+  #leader resumes it, even under an unrooted sibling that took the slot:
+  #build_slash_entry has the group choose it again before signing, then
+  #signatures are gathered as for any entry motion. an outside carrier's slash
+  #entry (:slash_ext) is resumed the same way: the pack signs it itself and
+  #gathers like for its own. nil when there is none
   def maybe_resume_slash(state) do
-    height = DB.Chain.height() + 1
-    tip = DB.Chain.tip()
+    rooted = DB.Chain.rooted_tip_entry()
+    height = rooted.header.height + 1
+    tip = rooted.hash
     with true <- ReplicaGen.can_sign?(),
          %{hash: hash, kind: kind} when kind in [:slash, :slash_ext] <- ReplicaGen.bound(height),
          %{mpk: mpk, entry: %{header: %{prev_hash: ^tip}} = e} <- ReplicaGen.get_candidate(hash),
-         true <- FabricSyncAttestGen.isQuorumSynced(),
+         true <- FabricSyncAttestGen.isQuorumTemporalSynced(),
          true <- mpk in (DB.Chain.validators_for_height(height) || []),
-         {:noreply, %{slash_trainer: st} = resumed} <- start_slash_motion(mpk, state, :entry),
+         {:noreply, %{slash_trainer: st} = resumed} <- start_slash_motion(mpk, state, :entry, rooted),
          {entry, aggsig} <- (if kind == :slash do build_slash_entry(st) else sign_external_slash(st, e, hash) end) do
       IO.puts "🔁 resuming the group's slash entry #{height} for #{Base58.encode(mpk)}"
       resumed
@@ -285,10 +306,8 @@ defmodule SpecialMeetingGen do
   def build_slash_entry(st) do
     sk = carrier_sk(st)
 
-    if sk do
-      true = FabricSyncAttestGen.isQuorumSynced()
-      cur_entry = DB.Chain.tip_entry()
-
+    cur_entry = DB.Chain.rooted_tip_entry()
+    if sk && cur_entry.hash == st.parent_hash && FabricSyncAttestGen.isQuorumTemporalSynced() do
       height = cur_entry.header.height + 1
       unsigned = slash_candidate_entry(st, sk, cur_entry, height)
 
