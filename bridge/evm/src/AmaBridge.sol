@@ -15,7 +15,7 @@ interface ArbSys {
 /// AMA is native to Amadeus: it arrives here as wAMA (minted once the Amadeus order is
 /// proven) and leaves by burning wAMA; Amadeus releases it from escrow after proving
 /// `orders[nonce]` in this contract's storage. Feeless by default; each side's admin may set a fee
-/// (setFee here, on moves to another chain; Bridge.set_fee on Amadeus, burned).
+/// (setFee here, on moves to another chain; Bridge.call set_fee on Amadeus, burned).
 /// Delivery: orders with gasDropFee = 0 are claimed by their recipient. Otherwise anyone may
 /// deliver: the deliverer gets gasDropFee (out of the order) and passes gasDrop of the
 /// destination's gas coin to the recipient (this chain's, as msg.value).

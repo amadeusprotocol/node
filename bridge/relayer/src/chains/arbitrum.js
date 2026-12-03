@@ -1,7 +1,7 @@
 // Arbitrum chains (Robinhood, Arbitrum): the bridge also sends each order's hash as an L2 -> L1
 // message. Once the rollup confirms it on the parent chain, the parent's Outbox holds its send root
 // (roots[sendRoot] = L2 block hash). Amadeus checks that Outbox slot at a parent state root its
-// Ethereum light client stored, and the message's Merkle proof under the root (Bridge.receive_arb):
+// Ethereum light client stored, and the message's Merkle proof under the root (Bridge.call receive):
 // no L2 state proof, so no L2 archive node (./parent.js).
 import { Interface, Contract, keccak256, concat, zeroPadValue, toBeHex } from 'ethers'
 import { retryRateLimited } from '../evm.js'
@@ -66,5 +66,5 @@ export function arbitrumDelivery({ chain, parentChain, parent, ama, provider, rp
     }
   }
 
-  return parentDelivery({ chain, parentChain, parent, ama, log, method: 'receive_arb', contract: outbox, prepare, forget: k => covering.delete(k) })
+  return parentDelivery({ chain, parentChain, parent, ama, log, contract: outbox, prepare, forget: k => covering.delete(k) })
 }

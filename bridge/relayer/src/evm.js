@@ -197,7 +197,7 @@ export function createEvmChain({ key, chain, ama, privateKey, paysForDeliveryToA
           if ((await finality.sync(h)).behind) { later(`${chain.name} light client still catching up`); continue }
           const args = await finality.rootArgs(h)
           if (!args) { later(`${chain.name} ${h} not final yet`); continue }
-          await ama.callBridge(finality.updateMethod ?? 'update', args)
+          await ama.callBridge('update', args)
           log(key, 'root', h, args.length === 4 ? '(caught up past the stored set)' : '')
         }
       } catch (e) {

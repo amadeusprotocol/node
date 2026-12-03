@@ -56,25 +56,25 @@ fn eth_light_client_on_amadeus_stores_a_finalized_state_root() {
     use super::chain_harness::Chain;
     let chain = Chain::new();
     let w = chain.wallet(1_000_000_000);
-    let call = |f: &[u8], args: &[&[u8]]| chain.call_metered(&w, b"Bridge", f, args);
+    let call = |op: &[u8], args: &[&[u8]]| chain.call_metered(&w, b"Bridge", b"call", &[&[op], args].concat());
     let slot = v::SIGNATURE_SLOT.to_string();
     let (bh, bc, bb) = (hex(v::BOOTSTRAP_HEADER), hex(v::BOOTSTRAP_COMMITTEE), hex(v::BOOTSTRAP_BRANCH));
     let (att, fin, fb, eh, eb, el, bits, sig, nc, nb) = (hex(v::ATTESTED_HEADER), hex(v::FINALIZED_HEADER), hex(v::FINALITY_BRANCH), hex(v::FINALIZED_EXEC_HASH),
         hex(v::FINALIZED_EXEC_BRANCH), hex(v::EXEC_HEADER), hex(v::SYNC_BITS), hex(v::SYNC_SIGNATURE), hex(v::NEXT_COMMITTEE), hex(v::NEXT_COMMITTEE_BRANCH));
-    let update = |committee: &[u8], next: &[u8], next_branch: &[u8]| call(b"eth_update", &[b"eth-testnet", &att, &fin, &fb, &eh, &eb, &el, committee, &bits, &sig, slot.as_bytes(), next, next_branch]);
+    let update = |committee: &[u8], next: &[u8], next_branch: &[u8]| call(b"update", &[b"eth-testnet", &att, &fin, &fb, &eh, &eb, &el, committee, &bits, &sig, slot.as_bytes(), next, next_branch]);
 
     assert_eq!(update(&bc, &[], &[]), Err("bridge_not_initialized".into()));
     let mut other = bh.clone();
     other[0] ^= 1;
-    assert_eq!(call(b"eth_init", &[b"eth-testnet", &other, &bc, &bb]), Err("bridge_not_the_trust_anchor".into()));
-    call(b"eth_init", &[b"eth-testnet", &bh, &bc, &bb]).unwrap();
-    assert_eq!(call(b"eth_init", &[b"eth-testnet", &bh, &bc, &bb]), Err("bridge_already_initialized".into()));
+    assert_eq!(call(b"update", &[b"eth-testnet", &other, &bc, &bb]), Err("bridge_not_the_trust_anchor".into()));
+    call(b"update", &[b"eth-testnet", &bh, &bc, &bb]).unwrap();
+    assert_eq!(call(b"update", &[b"eth-testnet", &bh, &bc, &bb]), Err("bridge_already_initialized".into()));
 
     //signed by another committee (here: the next one) is refused
     assert_eq!(update(&nc, &[], &[]), Err("bridge_wrong_committee".into()));
     //a committee-only update (no finality) stores no root but learns the next committee
     let e: &[u8] = &[];
-    call(b"eth_update", &[b"eth-testnet", &att, e, e, e, e, e, &bc, &bits, &sig, slot.as_bytes(), &nc, &nb]).unwrap();
+    call(b"update", &[b"eth-testnet", &att, e, e, e, e, e, &bc, &bits, &sig, slot.as_bytes(), &nc, &nb]).unwrap();
     assert!(chain.get(format!("bic:bridge:eth-testnet:root:{:020}", v::EXEC_NUMBER).as_bytes()).is_none());
     assert_eq!(&chain.get(b"bic:bridge:eth:lc").unwrap()[40..72], Committee::parse(&nc).unwrap().root.as_slice());
     update(&bc, &nc, &nb).unwrap();
@@ -91,7 +91,7 @@ fn eth_light_client_on_amadeus_stores_a_finalized_state_root() {
     let mut broken = anc.clone();
     let at = broken.len() - 300;
     broken[at] ^= 1;
-    assert!(call(b"eth_update", &[b"eth-testnet", &att, &fin, &fb, &eh, &eb, &broken, &bc, &bits, &sig, slot.as_bytes(), &[], &[]]).is_err());
-    call(b"eth_update", &[b"eth-testnet", &att, &fin, &fb, &eh, &eb, &anc, &bc, &bits, &sig, slot.as_bytes(), &[], &[]]).unwrap();
+    assert!(call(b"update", &[b"eth-testnet", &att, &fin, &fb, &eh, &eb, &broken, &bc, &bits, &sig, slot.as_bytes(), &[], &[]]).is_err());
+    call(b"update", &[b"eth-testnet", &att, &fin, &fb, &eh, &eb, &anc, &bc, &bits, &sig, slot.as_bytes(), &[], &[]]).unwrap();
     assert_eq!(chain.get(format!("bic:bridge:eth-testnet:root:{:020}", first).as_bytes()).unwrap(), hex(v::EXEC_FIRST_STATE_ROOT));
 }

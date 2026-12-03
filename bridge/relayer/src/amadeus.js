@@ -86,15 +86,15 @@ export class Amadeus {
   /// waits until the tx is final, so a rollback cannot undo what the caller then counts as done.
   /// The tx budget pays its history (1,111 per byte) before storage: attached_gas grows with
   /// the tx (headers, proofs), the unused part is refunded
-  async callBridge(method, args) {
+  async callBridge(op, args) {
     const { seed64, sk } = deriveSkAndSeed64FromBase58Seed(this.seed)
-    const unsigned = buildUnsigned(getPublicKey(seed64), 'Bridge', method, args)
+    const unsigned = buildUnsigned(getPublicKey(seed64), 'Bridge', 'call', [op, ...args])
     unsigned.tx.action.attached_gas = 30_000_000n + BigInt(encode(unsigned.tx).length + 256) * 1_200n
     unsigned.hash = sha256(encode(unsigned.tx))
     const { txPacked, txHash } = signUnsigned(unsigned, sk, this.network)
     const res = await this.sdk.transaction.submitAndWait(txPacked, { finalized: true })
     const ok = res?.receipt?.success ?? res?.result?.success ?? res?.success
-    if (ok === false) throw new Error(`Bridge.${method} ${txHash}: ${JSON.stringify(res.receipt ?? res.result ?? res)}`)
+    if (ok === false) throw new Error(`Bridge.call ${op} ${txHash}: ${JSON.stringify(res.receipt ?? res.result ?? res)}`)
     return { txHash, res }
   }
 }

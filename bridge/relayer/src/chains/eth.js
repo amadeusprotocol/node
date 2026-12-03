@@ -1,5 +1,5 @@
 // Ethereum: Amadeus follows the beacon chain's sync committees (node: ex/native/rdb/src/consensus/bridge/eth,
-// BIC Bridge.eth_init / eth_update). The relay feeds it light-client data from a beacon node
+// BIC Bridge.call update). The relay feeds it light-client data from a beacon node
 // (chain.beacon, the standard light client API): each update is signed by >= 2/3 of the period's
 // committee and proves a finalized execution block; Amadeus stores that block's state root, and
 // those of the headers before it that the relay sends along (orders are proven at the head, where
@@ -53,7 +53,7 @@ export function ethFinality({ ama, chain, block, rpc, log }) {
 
   const state = () => ama.remoteSet(chain.name)
 
-  /// eth_update args for update `u`; `from`: store the roots of execution blocks from there on
+  /// update args for update `u`; `from`: store the roots of execution blocks from there on
   async function updateArgs(u, from) {
     const committee = await committeeFor(periodOf(u.signature_slot))
     const bits = getBytes(u.sync_aggregate.sync_committee_bits), sig = getBytes(u.sync_aggregate.sync_committee_signature)
@@ -72,7 +72,7 @@ export function ethFinality({ ama, chain, block, rpc, log }) {
             headers.length === 1 ? headers[0] : vecpak(headers), committee, bits, sig, String(u.signature_slot), ...next]
   }
 
-  /// eth_update args storing h's root, or null until Ethereum finalized h; throws {expired} once h
+  /// update args storing h's root, or null until Ethereum finalized h; throws {expired} once h
   /// is too far behind the finalized block (the order is then proven again at the head)
   async function rootArgs(h) {
     const u = await finalityUpdate()
@@ -90,7 +90,7 @@ export function ethFinality({ ama, chain, block, rpc, log }) {
 
   async function init() {
     const b = (await beacon(`/eth/v1/beacon/light_client/bootstrap/${chain.trustRoot}`)).data
-    await ama.callBridge('eth_init', [chain.name, beaconBytes(b.header.beacon), committeeBytes(b.current_sync_committee), branchBytes(b.current_sync_committee_branch)])
+    await ama.callBridge('update', [chain.name, beaconBytes(b.header.beacon), committeeBytes(b.current_sync_committee), branchBytes(b.current_sync_committee_branch)])
     log(chain.name, 'light client started at', b.header.beacon.slot)
   }
 
@@ -110,7 +110,7 @@ export function ethFinality({ ama, chain, block, rpc, log }) {
         if (s.period >= target) break //no update for the current period yet
         throw new Error(`${chain.name} no light client update for period ${p}`)
       }
-      await ama.callBridge('eth_update', await updateArgs(u))
+      await ama.callBridge('update', await updateArgs(u))
       const after = await state()
       if (after.period === s.period && after.next === s.next) {
         if (s.period >= target) break //the current period's best update so far brings no next committee yet
@@ -129,5 +129,5 @@ export function ethFinality({ ama, chain, block, rpc, log }) {
 
   //Ethereum finalizes a block ~13-19 min after it: look again each minute
   //orders are proven at the finalized block: its root is stored with that one header
-  return { rootArgs, sync, trust, finalizedNumber, proofBlock: finalizedNumber, updateMethod: 'eth_update', finalWaitMs: 60_000 }
+  return { rootArgs, sync, trust, finalizedNumber, proofBlock: finalizedNumber, finalWaitMs: 60_000 }
 }

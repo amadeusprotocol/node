@@ -1,5 +1,5 @@
 // BSC: Amadeus follows Parlia fast finality (node: ex/native/rdb/src/consensus/bridge/bsc,
-// BIC Bridge.update). The relay stores BSC state roots on Amadeus and keeps its light client
+// BIC Bridge.call update). The relay stores BSC state roots on Amadeus and keeps its light client
 // current. A vote verifies against the stored set (3 args) or, to catch up over many epochs,
 // against the set an epoch header announces (4 args) when >= 2/3 of the stored set signed and
 // every signer's vote key is one Amadeus already adopted. So the relay only has to submit the
@@ -24,13 +24,13 @@ const MAX_STEPS = 3
 //if a BSC hard fork changes the epoch length
 const EPOCH = 1000
 //StakeHub registers a vote key only with a proof of possession; Amadeus learns keys from it
-//(Bridge.vote_key) before they first sign, so a catch-up never waits on an unknown key
+//(Bridge.call vote_key) before they first sign, so a catch-up never waits on an unknown key
 const STAKE_HUB = '0x0000000000000000000000000000000000002002'
 const VOTE_TO_OPERATOR_SLOT = 69
 const LEARN_MS = 3_600_000
 //BIC BSC_MAX_ANCESTRY: headers from a block to the one a vote finalizes directly
 const MAX_ANCESTRY = 256
-//headers per seal_update tx to start with (each seal costs ~50k of a tx's 2M exec)
+//headers per seal tx to start with (each seal costs ~50k of a tx's 2M exec)
 const SEAL_PART = 20
 const stakeHub = new Interface(['function getValidators(uint256,uint256) view returns (address[],address[],uint256)',
                                 'function getValidatorVoteAddress(address) view returns (bytes)'])
@@ -101,7 +101,7 @@ export function bscFinality({ ama, chain, block, rpc, log, sleep }) {
     return { current, pending: s.next_epoch, trusted: s.next_epoch ?? current }
   }
 
-  /// Bridge.update args storing h's root, or null until h is final; {why} when Amadeus would refuse them
+  /// Bridge.call update args storing h's root, or null until h is final; {why} when Amadeus would refuse them
   async function updateArgs(h) {
     const fin = await finalizing(h)
     if (!fin) return null
@@ -235,7 +235,7 @@ export function bscFinality({ ama, chain, block, rpc, log, sleep }) {
 
   /// the fallback when no finality vote can vouch for the next set (over 1/3 of the stored set
   /// stopped voting and BSC replaced them): adopt the next epoch block's set from headers sealed
-  /// by more than half of the stored set (Bridge.seal_update, SEAL_PART headers per tx)
+  /// by more than half of the stored set (Bridge.call seal, SEAL_PART headers per tx)
   async function adoptFromSeals(at, newest) {
     const trusted = await setAt(at)
     const members = new Set(trusted.validators.map(v => v.address.toLowerCase()))
@@ -259,7 +259,7 @@ export function bscFinality({ ama, chain, block, rpc, log, sleep }) {
         const from = n, part = []
         for (; part.length < size && n < end; n++) part.push(rawHeaderOf(await block(n)))
         try {
-          await ama.callBridge('seal_update', [chain.name, from === e ? new Uint8Array() : getBytes(eHash), vecpak(part)])
+          await ama.callBridge('seal', [chain.name, from === e ? new Uint8Array() : getBytes(eHash), vecpak(part)])
         } catch (err) {
           if (/exec_insufficient_exec_budget/.test(err.message) && size > 1) { size = Math.ceil(size / 2); n = from; continue }
           if (restarted) throw err
@@ -269,7 +269,7 @@ export function bscFinality({ ama, chain, block, rpc, log, sleep }) {
         }
         if ((await lightClient()).trusted === e) break
       }
-      if ((await lightClient()).trusted !== e) throw new Error(`${chain.name} seal_update for ${e} did not adopt its set`)
+      if ((await lightClient()).trusted !== e) throw new Error(`${chain.name} seal for ${e} did not adopt its set`)
       log('ALERT', chain.name, `light client ${at} -> ${e} from seals of ${sealed.size}/${members.size} of the stored set: fast finality could not vouch`)
       return true
     }

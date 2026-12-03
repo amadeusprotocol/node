@@ -12,9 +12,9 @@ more can be lost. Coins coming back to Amadeus free room; moves between chains n
 so they do not count. Amadeus also keeps how much of the escrow backs each chain's wAMA, so coins only
 ever leave a chain out of that chain's own backing. The bridge is **feeless**: users pay only the
 delivery (the relay's gas, at cost) or claim themselves. Each side's admin may set a fee, taken off the
-source asset at the source (Amadeus `Bridge.set_fee`, burned; EVM `setFee`, to the admin, on moves
+source asset at the source (Amadeus `Bridge.call` `set_fee`, burned; EVM `setFee`, to the admin, on moves
 between chains; parts per million, at most 1%; orders already made keep theirs), and pauses its own
-side (`pause`). An EVM admin hands over in two steps (`transferAdmin`, then `acceptAdmin` by the new
+side (`pause` per route, `pause_all` for every route in and out on Amadeus). An EVM admin hands over in two steps (`transferAdmin`, then `acceptAdmin` by the new
 one); the Amadeus admin is a BIC constant (`bridge.rs` ADMIN, set before the mainnet bridge fork: a test
 fails while it, the BSC contract, wAMA or trust header are placeholders). Run the bridge tests locally
 before a release: `forge test` (bridge/evm), `npm test` (bridge/relayer), `cargo test --release --
@@ -86,10 +86,10 @@ each chain's light client, and keeps Amadeus' light clients of the chains in rea
 BSC: a vote verifies against the stored set, or catches up over many epochs when >= 2/3 of the
 stored set signed and every signer key is one Amadeus already adopted, so the relay submits only
 epoch blocks that bring a new vote key, plus one every ~16k blocks. It also teaches Amadeus
-every vote key BSC's StakeHub registered (`Bridge.vote_key`, a storage proof: StakeHub only takes
+every vote key BSC's StakeHub registered (`Bridge.call` `vote_key`, a storage proof: StakeHub only takes
 keys with a proof of possession), hourly, so keys are known before they first sign.
 If fast finality can no longer vouch for the next set (over 1/3 of the stored set stopped voting
-and BSC replaced them), `Bridge.seal_update` adopts it from headers sealed by more than half of
+and BSC replaced them), `Bridge.call` `seal` adopts it from headers sealed by more than half of
 the stored set, the rule BSC itself falls back to; it adopts the set only, never a root. A set vouches for votes from
 its epoch block to 128k blocks past it. Nothing depends on time: one epoch past the stored set
 always fits, so after any pause the relay steps forward again. Kept current, the votes Amadeus

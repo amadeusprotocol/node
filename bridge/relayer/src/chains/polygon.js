@@ -2,7 +2,7 @@
 // the blocks they cover (leaf keccak256(number, timestamp, transactionsRoot, receiptsRoot)). An
 // order is proven by its OrderCreated log: the receipt under the block's receipts root, the block
 // under a checkpoint, the checkpoint in RootChain's storage at a parent root Amadeus stored
-// (Bridge.receive_polygon, ./parent.js).
+// (Bridge.call receive, ./parent.js).
 import { Contract, keccak256, concat, zeroPadValue, toBeHex, toBeArray, hexlify, encodeRlp, getBytes, toUtf8Bytes } from 'ethers'
 import { encode as vecpak } from '@amadeus-protocol/sdk'
 import { parentDelivery, quantity } from './parent.js'
@@ -96,5 +96,5 @@ export function polygonDelivery({ chain, parentChain, parent, ama, rpc, log }) {
     }
   }
 
-  return parentDelivery({ chain, parentChain, parent, ama, log, method: 'receive_polygon', contract: chain.polygon.rootChain, prepare })
+  return parentDelivery({ chain, parentChain, parent, ama, log, contract: chain.polygon.rootChain, prepare })
 }

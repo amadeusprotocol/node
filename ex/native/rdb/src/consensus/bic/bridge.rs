@@ -39,7 +39,7 @@ pub const COST_VOTE_KEY_CHECK: i128 = 20_000;
 pub const COST_HEADER: i128 = 2_000;
 /// headers in one source ancestry
 pub const BSC_MAX_ANCESTRY: usize = 256;
-/// recovering one header's seal: ~30 headers fit one tx, so seal_update spans several
+/// recovering one header's seal: ~30 headers fit one tx, so a seal spans several
 pub const COST_SEAL_RECOVER: i128 = 50_000;
 const BSC_CHAIN_ID: u64 = 56;
 const BSC_TESTNET_CHAIN_ID: u64 = 97;
@@ -152,11 +152,15 @@ pub struct Arbitrum {
 //Outbox 0x8D180Caf588f3Da027BEf1F42a106Da93F90b166 on Sepolia
 pub const ROBINHOOD_TESTNET_ARB: Arbitrum = Arbitrum { parent: b"eth", outbox: [0x8d, 0x18, 0x0c, 0xaf, 0x58, 0x8f, 0x3d, 0xa0, 0x27, 0xbe, 0xf1, 0xf4, 0x2a, 0x10, 0x6d, 0xa9, 0x3f, 0x90, 0xb1, 0x66] };
 
+fn arbitrum_of(env: &ApplyEnv, chain: &[u8]) -> Option<&'static Arbitrum> {
+    if !env.testnet { None }
+    else if chain == network_name(env, b"robinhood") { Some(&ROBINHOOD_TESTNET_ARB) }
+    else if chain == network_name(env, b"arbitrum") { Some(&ARBITRUM_TESTNET_ARB) }
+    else { None }
+}
+
 fn arbitrum_config(env: &ApplyEnv, chain: &[u8]) -> &'static Arbitrum {
-    if !env.testnet { panic_any("bridge_not_arbitrum") }
-    if chain == network_name(env, b"robinhood") { &ROBINHOOD_TESTNET_ARB }
-    else if chain == network_name(env, b"arbitrum") { &ARBITRUM_TESTNET_ARB }
-    else { panic_any("bridge_not_arbitrum") }
+    arbitrum_of(env, chain).unwrap_or_else(|| panic_any("bridge_not_arbitrum"))
 }
 
 //Arbitrum Sepolia (chain id 421614)
@@ -185,8 +189,12 @@ pub fn polygon(env: &ApplyEnv) -> &'static Remote {
     if env.testnet { &POLYGON_TESTNET } else { &POLYGON }
 }
 
+fn polygon_of(env: &ApplyEnv, chain: &[u8]) -> Option<&'static PolygonPos> {
+    (env.testnet && chain == network_name(env, b"polygon")).then_some(&POLYGON_TESTNET_POS)
+}
+
 fn polygon_config(env: &ApplyEnv, chain: &[u8]) -> &'static PolygonPos {
-    if env.testnet && chain == network_name(env, b"polygon") { &POLYGON_TESTNET_POS } else { panic_any("bridge_not_polygon") }
+    polygon_of(env, chain).unwrap_or_else(|| panic_any("bridge_not_polygon"))
 }
 
 pub fn arbitrum(env: &ApplyEnv) -> &'static Remote {
@@ -236,8 +244,39 @@ pub fn fee(env: &mut ApplyEnv, amount: u128) -> u128 {
     amount * ppm / 1_000_000
 }
 
+/// call(op, ...args): the bridge's single entry point
+///   send     src_coin, amount, dst_chain, dst_coin, recipient, refund_to, fill_deadline[, gas_drop, gas_drop_fee]
+///   receive  src_chain, ...: an order, proven the way the source chain needs (storage proof at a
+///            stored root, an Arbitrum Outbox message, or a Polygon checkpoint)
+///   update   chain, ...: a step of the chain's light client (BSC finality, Ethereum sync committee)
+///   seal     chain, candidate, headers: BSC set adoption by sealed headers
+///   vote_key chain, height, vote_key, account_proof, storage_proof
+///   pause    route_id, "true" | "false"      (ADMIN)
+///   pause_all "true" | "false": every route, in and out (ADMIN)
+///   set_fee  ppm                             (ADMIN)
+pub fn call(env: &mut ApplyEnv, mut args: Vec<Vec<u8>>) {
+    if args.is_empty() { panic_any("invalid_args") }
+    let op = args.remove(0);
+    let chain = args.first().cloned().unwrap_or_default();
+    match op.as_slice() {
+        b"send" => call_send(env, args),
+        b"receive" if arbitrum_of(env, &chain).is_some() => call_receive_arb(env, args),
+        b"receive" if polygon_of(env, &chain).is_some() => call_receive_polygon(env, args),
+        b"receive" => call_receive(env, args),
+        b"update" if chain == network_name(env, b"eth") && args.len() == 4 => call_eth_init(env, args),
+        b"update" if chain == network_name(env, b"eth") => call_eth_update(env, args),
+        b"update" => call_update(env, args),
+        b"seal" => call_seal_update(env, args),
+        b"vote_key" => call_vote_key(env, args),
+        b"pause" => call_pause(env, args),
+        b"pause_all" => call_pause_all(env, args),
+        b"set_fee" => call_set_fee(env, args),
+        _ => panic_any("bridge_invalid_op"),
+    }
+}
+
 /// set_fee(ppm): ADMIN only, at most MAX_FEE_PPM; orders already made keep theirs
-pub fn call_set_fee(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+fn call_set_fee(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     check_active(env);
     let [ppm] = <[Vec<u8>; 1]>::try_from(args).unwrap_or_else(|_| panic_any("invalid_args"));
     if env.caller_env.account_caller != ADMIN { panic_any("no_permissions") }
@@ -260,7 +299,7 @@ const KEY_BSC_NEXT: &[u8] = b"bic:bridge:bsc:next";
 /// every vote key of a set adopted from a finalized epoch header: genuine BSC keys, registered
 /// there with a proof of possession, so an aggregate over them cannot hide a rogue key
 fn key_bsc_vote_key(k: &[u8; 48]) -> Vec<u8> { bcat(&[b"bic:bridge:bsc:vote_key:", k]) }
-/// a seal_update in progress, by its epoch block's hash and who submits it: a fabricated header
+/// a seal in progress, by its epoch block's hash and who submits it: a fabricated header
 /// someone appends only spoils their own candidate
 fn key_bsc_seal(e_hash: &[u8; 32], caller: &[u8]) -> Vec<u8> { bcat(&[b"bic:bridge:bsc:seal:", e_hash, b":", caller]) }
 
@@ -281,8 +320,10 @@ fn to_i128(v: u128) -> i128 {
     i128::try_from(v).unwrap_or_else(|_| panic_any("bridge_amount_too_large"))
 }
 
+const KEY_PAUSED_ALL: &[u8] = b"bic:bridge:paused_all";
+
 fn check_open(env: &mut ApplyEnv, r: &Route) {
-    if kv_exists(env, &key_paused(r)) {
+    if kv_exists(env, KEY_PAUSED_ALL) || kv_exists(env, &key_paused(r)) {
         panic_any("bridge_route_paused")
     }
 }
@@ -321,7 +362,7 @@ fn backing_init(env: &mut ApplyEnv) {
 /// send(src_coin, amount, dst_chain, dst_coin, recipient, refund_to, fill_deadline[, gas_drop, gas_drop_fee]).
 /// gas_drop (remote native units) and gas_drop_fee (in dst_coin, out of the amount) ask a relay
 /// to deliver and fund the recipient's gas; without them the recipient claims it
-pub fn call_send(env: &mut ApplyEnv, mut args: Vec<Vec<u8>>) {
+fn call_send(env: &mut ApplyEnv, mut args: Vec<Vec<u8>>) {
     check_active(env);
     backing_init(env);
     let (gas_drop, gas_drop_fee) = match args.len() {
@@ -389,7 +430,7 @@ fn proof_list(arg: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// receive(src_chain, height, order, account_proof, storage_proof); proofs are vecpak lists of nodes
-pub fn call_receive(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+fn call_receive(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     let [src_chain, height, packed, account_proof, storage_proof] =
         <[Vec<u8>; 5]>::try_from(args).unwrap_or_else(|_| panic_any("invalid_args"));
     receive_order(env, &src_chain, &packed, |env, remote, order| {
@@ -409,11 +450,11 @@ pub fn call_receive(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     });
 }
 
-/// receive_arb(chain, l1_height, order, outbox_account_proof, roots_storage_proof, l2_block,
+/// receive on an Arbitrum chain: (chain, l1_height, order, outbox_account_proof, roots_storage_proof, l2_block,
 /// l1_block, timestamp, index, merkle_proof): the order's hash went out from the bridge as an
 /// L2 -> L1 message (leaf `index` of the send tree, `merkle_proof` 32-byte siblings) under a send
 /// root that the parent chain's Outbox holds at its stored root for l1_height
-pub fn call_receive_arb(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+fn call_receive_arb(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     let [src_chain, l1_height, packed, account_proof, storage_proof, l2_block, l1_block, timestamp, index, merkle] =
         <[Vec<u8>; 10]>::try_from(args).unwrap_or_else(|_| panic_any("invalid_args"));
     receive_order(env, &src_chain, &packed, |env, remote, _| {
@@ -437,12 +478,12 @@ pub fn call_receive_arb(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     });
 }
 
-/// receive_polygon(chain, l1_height, order, root_chain_account_proof, root_storage_proof,
+/// receive on a Polygon PoS chain: (chain, l1_height, order, root_chain_account_proof, root_storage_proof,
 /// start_storage_proof, checkpoint_id, block_number, timestamp, transactions_root, receipts_root,
 /// block_proof, tx_index, receipt_proof, log_index): the order's OrderCreated log, from the bridge,
 /// is in a receipt of a block that checkpoint `checkpoint_id` covers, which the parent chain's
 /// RootChain holds at its stored root for l1_height (block_proof: 32-byte siblings)
-pub fn call_receive_polygon(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+fn call_receive_polygon(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     let [src_chain, l1_height, packed, account_proof, root_proof, start_proof, checkpoint_id, number, timestamp, transactions_root, receipts_root, block_proof, tx_index, receipt_proof, log_index] =
         <[Vec<u8>; 15]>::try_from(args).unwrap_or_else(|_| panic_any("invalid_args"));
     receive_order(env, &src_chain, &packed, |env, remote, order| {
@@ -540,7 +581,7 @@ const ETH_TESTNET_NETWORK: eth::Network = eth::Network {
     genesis_validators_root: [0xd8, 0xea, 0x17, 0x1f, 0x3c, 0x94, 0xae, 0xa2, 0x1e, 0xbc, 0x42, 0xa1, 0xed, 0x61, 0x05, 0x2a, 0xcf, 0x3f, 0x92, 0x09, 0xc0, 0x0e, 0x4e, 0xfb, 0xaa, 0xdd, 0xac, 0x09, 0xed, 0x9b, 0x80, 0x78],
     forks: &[(0, [0x90, 0x00, 0x00, 0x75]), (353024, [0x90, 0x00, 0x00, 0x76])],
 };
-/// the trust anchor: a finalized Sepolia beacon block root (eth_init proves its sync committee)
+/// the trust anchor: a finalized Sepolia beacon block root (the first Ethereum update proves its sync committee)
 const ETH_TESTNET_TRUST_ROOT: [u8; 32] = [0x67, 0x9e, 0x8d, 0x73, 0xbd, 0x67, 0x4a, 0x73, 0xc4, 0x02, 0x27, 0x02, 0xbe, 0xbf, 0xf0, 0x18, 0x46, 0x1f, 0x96, 0xf6, 0xe1, 0x6b, 0xf3, 0x13, 0x83, 0x2f, 0x5b, 0x2b, 0x34, 0xee, 0x71, 0x7d];
 /// sync committee period u64 | current committee root 32 | next committee root 32 (zero: not known yet)
 const KEY_ETH_LC: &[u8] = b"bic:bridge:eth:lc";
@@ -560,9 +601,9 @@ fn eth_beacon(raw: &[u8]) -> eth::BeaconHeader {
     eth::BeaconHeader::parse(raw).unwrap_or_else(|_| panic_any("bridge_invalid_header"))
 }
 
-/// eth_init(chain, beacon_header, committee, branch): the light client's first sync committee,
+/// update on Ethereum with 4 args (chain, beacon_header, committee, branch): the light client's first sync committee,
 /// proven in the state of the baked trust anchor
-pub fn call_eth_init(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+fn call_eth_init(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     check_active(env);
     let [chain, beacon, committee, branch] = <[Vec<u8>; 4]>::try_from(args).unwrap_or_else(|_| panic_any("invalid_args"));
     if chain != network_name(env, b"eth") { panic_any("invalid_args") }
@@ -578,7 +619,7 @@ pub fn call_eth_init(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     kv_put(env, KEY_ETH_LC, &st);
 }
 
-/// eth_update(chain, attested, finalized, finality_branch, exec_hash, exec_branch, exec_header,
+/// update on Ethereum (chain, attested, finalized, finality_branch, exec_hash, exec_branch, exec_header,
 ///            committee, bits, signature, signature_slot, next_committee, next_branch).
 /// The stored committee of the signature's period (the next one moves in once signatures come from
 /// its period: periods are never skipped) signed `attested` with >= 2/3 of its members; the finality
@@ -587,7 +628,7 @@ pub fn call_eth_init(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
 /// order proven at an earlier block): the state roots of the first and last are stored (finalized empty:
 /// no root, the update only moves committees). next_committee (may be empty) is the next period's,
 /// proven in the attested state
-pub fn call_eth_update(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+fn call_eth_update(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     check_active(env);
     let [chain, attested, finalized, finality_branch, exec_hash, exec_branch, exec_header, committee, bits, signature, signature_slot, next_committee, next_branch] =
         <[Vec<u8>; 13]>::try_from(args).unwrap_or_else(|_| panic_any("invalid_args"));
@@ -639,7 +680,7 @@ pub fn call_eth_update(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
 /// vote_key(chain, height, vote_key, account_proof, storage_proof): learn a BSC vote key from
 /// StakeHub's registry at a stored state root, so a set bringing it can be caught up to even if
 /// no epoch block announcing it was ever finalized on its own
-pub fn call_vote_key(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+fn call_vote_key(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     check_active(env);
     let [chain, height, key, account_proof, storage_proof] =
         <[Vec<u8>; 5]>::try_from(args).unwrap_or_else(|_| panic_any("invalid_args"));
@@ -702,7 +743,7 @@ fn refund(env: &mut ApplyEnv, inbound: &Route, order: &Order, src_chain: &[u8]) 
     kv_put(env, &key_order(nonce), &out.pack());
 }
 
-/// seal_update(chain, candidate, headers): the fallback for when fast finality cannot vouch
+/// seal(chain, candidate, headers): the fallback for when fast finality cannot vouch
 /// for a set any more (over 1/3 of the stored set stopped voting, then BSC replaced them).
 /// Adopts the set an epoch block E announces once headers from E on, parent-linked, were sealed
 /// by more than half of the trusted set (pending if any, else current): the rule BSC itself
@@ -710,7 +751,7 @@ fn refund(env: &mut ApplyEnv, inbound: &Route, order: &Order, src_chain: &[u8]) 
 /// candidate "" starts one with headers[0] = E, candidate = E's hash continues it from its last
 /// header (GET /api/bridge/remote_seal/<chain>/<E hash>/<caller>). Each caller has its own. Adopts the set only: roots still
 /// come only from finality votes, which that set then signs
-pub fn call_seal_update(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+fn call_seal_update(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     check_active(env);
     let [chain, candidate, list] = <[Vec<u8>; 3]>::try_from(args).unwrap_or_else(|_| panic_any("invalid_args"));
     if chain != network_name(env, b"bsc") { panic_any("invalid_args") }
@@ -801,7 +842,7 @@ fn forward(env: &mut ApplyEnv, inbound: &Route, order: &Order, src_chain: &[u8])
     kv_put(env, &key_order(nonce), &onward.pack());
 }
 
-pub fn call_update(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+fn call_update(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     check_active(env);
     match args.first() {
         Some(chain) if args.len() == 3 && *chain == network_name(env, b"bsc") => update_bsc(env, &args[1], &args[2], None),
@@ -957,8 +998,20 @@ fn check_vouches(set_epoch: u64, target: u64) {
     if target > set_epoch + BSC_TRUST_PERIOD_BLOCKS { panic_any("bridge_trust_period_expired") }
 }
 
+/// pause_all("true" | "false"): ADMIN only; while set, no route moves in or out
+fn call_pause_all(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+    check_active(env);
+    let [direction] = <[Vec<u8>; 1]>::try_from(args).unwrap_or_else(|_| panic_any("invalid_args"));
+    if env.caller_env.account_caller != ADMIN { panic_any("no_permissions") }
+    match direction.as_slice() {
+        b"true" => kv_put(env, KEY_PAUSED_ALL, b""),
+        b"false" => kv_delete(env, KEY_PAUSED_ALL),
+        _ => panic_any("invalid_direction"),
+    }
+}
+
 /// pause(route_id, "true" | "false"): ADMIN only
-pub fn call_pause(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+fn call_pause(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     check_active(env);
     let [id, direction] = <[Vec<u8>; 2]>::try_from(args).unwrap_or_else(|_| panic_any("invalid_args"));
     if env.caller_env.account_caller != ADMIN { panic_any("no_permissions") }

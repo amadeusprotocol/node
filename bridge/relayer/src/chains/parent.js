@@ -2,7 +2,7 @@
 // parent contract (Arbitrum's Outbox, Polygon's RootChain) plus chain-specific proofs. The parent
 // storage proof is taken at the parent's head (any public RPC proves there) and kept with the
 // order (it.parent) until that block is final; then Amadeus stores its root (Ethereum light
-// client, headers back to it) and the order is received with `method`.
+// client, headers back to it) and the order is received (Bridge.call receive).
 //   prepare(p, head) -> {slots, args, key} | {wait}: the parent slots to prove at `head` and the
 //                       arguments after them (strings; 0x-hex is sent as bytes); key: what
 //                       forget(key) drops when Amadeus refuses the proof
@@ -23,7 +23,7 @@ export function parentChainOf(parentChain, ama, log) {
   return { provider, rpc, eth: ethFinality({ ama, chain: parentChain, block, rpc, log }) }
 }
 
-export function parentDelivery({ chain, parentChain, parent, ama, log, method, contract, prepare, forget = () => {} }) {
+export function parentDelivery({ chain, parentChain, parent, ama, log, contract, prepare, forget = () => {} }) {
   const { rpc: prpc, eth } = parent
   const bytesOf = a => (a.startsWith('0x') ? getBytes(a) : a)
 
@@ -62,7 +62,7 @@ export function parentDelivery({ chain, parentChain, parent, ama, log, method, c
           if ((await eth.sync()).behind) { later(`${parentChain.name} light client catching up`); continue }
           const args = await eth.rootArgs(h)
           if (!args) { later(`${parentChain.name} ${h} not final yet`); continue }
-          await ama.callBridge('eth_update', args)
+          await ama.callBridge('update', args)
           log(chain.name, `${parentChain.name} root`, h)
         }
       } catch (e) {
@@ -72,7 +72,7 @@ export function parentDelivery({ chain, parentChain, parent, ama, log, method, c
       for (const p of group) {
         const a = p.it.parent
         try {
-          await ama.callBridge(method, [chain.name, String(h), p.packed, getBytes(a.account), ...a.storages.map(getBytes), ...a.args.map(bytesOf)])
+          await ama.callBridge('receive', [chain.name, String(h), p.packed, getBytes(a.account), ...a.storages.map(getBytes), ...a.args.map(bytesOf)])
           log(chain.name, 'delivered', p.it.n, `(${parentChain.name} ${h})`)
         } catch (e) {
           //proven afresh next time (a parent reorg may have dropped what this proof showed)

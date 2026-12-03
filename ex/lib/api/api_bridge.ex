@@ -55,7 +55,7 @@ defmodule API.Bridge do
     %{error: :ok, epoch: epoch.(set), next_epoch: epoch.(next)}
   end
 
-  #a caller's seal_update in progress, by its epoch block's hash (hex): where to continue it
+  #a caller's seal in progress, by its epoch block's hash (hex): where to continue it
   def remote_seal(chain, e_hash_hex, caller_b58) do
     chain = String.replace_suffix(chain, "-testnet", "")
     caller = try do Base58.decode(caller_b58) rescue _ -> nil end

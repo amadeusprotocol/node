@@ -7,7 +7,7 @@
 //   amadeusCost          AMA base units the relay spends on Amadeus to deliver there (root update +
 //                        receive: 0.011 AMA measured on testnet); a chain's own overrides it for orders from it
 //   beacon / trustRoot   Ethereum: a beacon node (light client API) / the finalized beacon block root
-//                        baked into the BIC (eth_init starts from it)
+//                        baked into the BIC (the first Ethereum update starts from it)
 //   deliveryGas          gas a delivery may use and its tx gas limit: a ceiling (684k measured without a
 //                        gas drop, +~35k with one to a new account, proofs grow with state), at the chain's
 //                        current gas price, converted at amaPerGasCoin (whole AMA per whole gas coin;

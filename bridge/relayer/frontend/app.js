@@ -491,8 +491,8 @@ async function bridgeFromAmadeus(a) {
   const fee = cost()
   log(`sending ${fmt(a)} AMA to ${who} on ${c.label}, relay cost ${fmt(fee)} AMA`)
   const res = await signAndSubmitOnAmadeus({
-    contract: 'Bridge', method: 'send', description: `Bridge ${fmt(a)} AMA to ${c.label}`,
-    args: ['AMA', a.toString(), c.name, getBytes(c.wama), getBytes(who), '', '0', gasDrop.toString(), fee.toString()],
+    contract: 'Bridge', method: 'call', description: `Bridge ${fmt(a)} AMA to ${c.label}`,
+    args: ['send', 'AMA', a.toString(), c.name, getBytes(c.wama), getBytes(who), '', '0', gasDrop.toString(), fee.toString()],
   })
   log(`Amadeus tx ${JSON.stringify(res).slice(0, 200)}`)
   if (res?.error !== 'ok' || res?.receipt?.success === false) return notify(`Amadeus rejected the transfer: ${res?.receipt?.result ?? res?.error}`)

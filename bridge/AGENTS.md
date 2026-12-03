@@ -32,7 +32,7 @@ Every order has `gasDrop` and `gasDropFee`:
   `{"from":"bsc","tx":"0x<send tx hash>"}` after a BSC send. `GET /status` shows its queue.
 
 ## AMA → BSC
-1. Send on Amadeus: call `Bridge.send` with args (all strings or bytes)
+1. Send on Amadeus: call `Bridge.call` with op `send` first, then args (all strings or bytes)
    `["AMA", amount, "bsc-testnet", <wAMA 20 bytes>, <recipient 20 bytes>, "", "0", gasDrop, gasDropFee]`.
    The last two may be omitted (self claim). No fee (`GET /bridge/fee` shows any the admin set, burned);
    the recipient gets `amount - gasDropFee`. The order nonce is `GET /bridge/nonce` right after.
@@ -51,7 +51,7 @@ Every order has `gasDrop` and `gasDropFee`:
    (the 8-argument `send`). No fee unless the BSC admin set one (`feePpm`); the order carries the
    rest. gasDrop is wei of ETH on Base; gasDropFee pays both deliveries: the relay
    charges `amadeusCost` plus its Base delivery cost (`relayer/src/tips.js costThroughAmadeus`).
-2. Amadeus `Bridge.receive` of that order (as for BSC → AMA below) passes it on as an Amadeus order to
+2. Amadeus `Bridge.call` `receive` of that order (as for BSC → AMA below) passes it on as an Amadeus order to
    Base (next nonce, same amounts, source chain still BSC); deliver or claim that like AMA → BSC, on Base.
    An order Amadeus cannot pass on (unknown chain or coin, bad address) is refunded to refundTo on BSC.
 
@@ -65,13 +65,13 @@ Every order has `gasDrop` and `gasDropFee`:
    - at the BSC head h: `eth_getProof(AmaBridge, [keccak256(abi.encode(nonce, 0))], h)`
    - wait for a block f (h+1..h+12) whose vote attestation has source h and target h+1
    - if `GET /bridge/remote_root/bsc-testnet/<h>` is empty:
-     `Bridge.update(["bsc-testnet", header(f), header(h)])` (or, when no vote finalizes h directly,
+     `Bridge.call(["update", "bsc-testnet", header(f), header(h)])` (or, when no vote finalizes h directly,
      a vecpak list of headers h..F with f's vote finalizing F) when the BSC set Amadeus stores
      (`GET /bridge/remote_set/bsc-testnet`) is the one signing h+1, else append `header(s)`, the epoch
      block announcing the signing set: then >= 2/3 of the stored set must have signed and every
      signer key must be known (`GET /bridge/remote_keys/bsc-testnet`). Headers are raw RLP
      (`codec.js rawHeaderOf`); `chains/bsc.js updateArgs` picks the form
-   - `Bridge.receive(["bsc-testnet", h, order, vecpak(accountProof), vecpak(storageProof)])`
+   - `Bridge.call(["receive", "bsc-testnet", h, order, vecpak(accountProof), vecpak(storageProof)])`
    - `GET /bridge/received/bsc-testnet/<AmaBridge address>/<nonce>` turns true.
 
 ## Ethereum (Sepolia) → AMA
@@ -79,39 +79,39 @@ Same send and receive as BSC; only the root differs. Amadeus follows the beacon 
 committees (`GET /bridge/remote_set/eth-testnet`: period, current and next committee roots).
    - at the Sepolia head h: take the `eth_getProof` as above (public RPCs prove only ~recent blocks)
    - once Ethereum finalized h (~15 min): from a beacon node's `/eth/v1/beacon/light_client/finality_update`,
-     `Bridge.eth_update(["eth-testnet", attested, finalized, finality_branch, execution_block_hash,
+     `Bridge.call(["update", "eth-testnet", attested, finalized, finality_branch, execution_block_hash,
      execution_branch, vecpak(headers h..F), committee, sync_bits, sync_signature, signature_slot, "", ""])`
      with F the finalized execution block; the committee is the signing period's (512 uncompressed
      keys + aggregate). Stores the roots of h and F. `chains/eth.js updateArgs` builds it; the relay
      also steps the committees forward each period (best update per period, with next committee)
-   - `Bridge.receive(["eth-testnet", h, ...])` as above.
+   - `Bridge.call(["receive", "eth-testnet", h, ...])` as above.
 
 ## Robinhood, Arbitrum (any Arbitrum chain) → AMA
 The bridge also sends the order's hash as an L2 -> L1 message (`ArbSys.sendTxToL1(0, keccak256(order))`).
 Once the rollup confirms it (~1-1.5 h), the Sepolia Outbox holds its send root (`roots[sendRoot]`, slot 3).
 Outboxes: Robinhood `0x8D180Caf588f3Da027BEf1F42a106Da93F90b166`, Arbitrum Sepolia `0x65f07C7D521164a4d5DaC6eB8Fac8DA067A3B78F`.
    - the message: the `L2ToL1Tx` log of the send tx (position, arbBlockNum, ethBlockNum, timestamp)
-   - a Sepolia block S with `GET /bridge/remote_root/eth-testnet/<S>` set (store one with `eth_update`)
+   - a Sepolia block S with `GET /bridge/remote_root/eth-testnet/<S>` set (store one with an Ethereum `update`)
      whose Outbox holds a send root over the message (`SendRootUpdated` logs; its L2 block's
      `mixHash[0:8]` is the message count); the Merkle proof from `NodeInterface(0xc8).constructOutboxProof`
-   - `Bridge.receive_arb(["robinhood-testnet", S, order, vecpak(outbox accountProof), vecpak(storageProof
+   - `Bridge.call(["receive", "robinhood-testnet", S, order, vecpak(outbox accountProof), vecpak(storageProof
      of roots[sendRoot]), arbBlockNum, ethBlockNum, timestamp, position, siblings (32 bytes each)])`;
-     `chains/arbitrum.js` builds it: proof at the Sepolia head S, root stored once S is final (`eth_update` with headers back to S)
+     `chains/arbitrum.js` builds it: proof at the Sepolia head S, root stored once S is final (an Ethereum `update` with headers back to S)
 
 ## Polygon (PoS) → AMA
 Polygon's checkpoints on Sepolia (`RootChain 0xbd07D7E1E93c8d4b2a261327F3C28a8EA7167209`, `headerBlocks` at
 slot 5: root, start, end, ...) commit a Merkle tree of blocks, leaf `keccak256(number, timestamp,
 transactionsRoot, receiptsRoot)`, padded with zero leaves to a power of two. The order is proven by
 its `OrderCreated` log:
-   - a Sepolia block S with a stored root (`eth_update`), proofs of `headerBlocks[id].root` and `.start` there
+   - a Sepolia block S with a stored root (an Ethereum `update`), proofs of `headerBlocks[id].root` and `.start` there
    - the block's siblings in checkpoint `id` (index = number - start), the receipt's proof in the
      block's receipt trie (key rlp(tx index), built from `eth_getBlockReceipts`; Bor's state-sync
      receipt is not in it), and the log's index within the receipt
-   - `Bridge.receive_polygon(["polygon-testnet", S, order, vecpak(RootChain accountProof), vecpak(root
+   - `Bridge.call(["receive", "polygon-testnet", S, order, vecpak(RootChain accountProof), vecpak(root
      storageProof), vecpak(start storageProof), id, number, timestamp, transactionsRoot, receiptsRoot,
      siblings, txIndex, vecpak(receiptProof), logIndex])`; `chains/polygon.js` builds it
 
 ## Checks before sending
 - At most 10M AMA outside Amadeus at once (escrow; coins coming back free room, chain-to-chain moves do
-  not count); each EVM contract caps 10M per day per direction; admin can pause routes.
+  not count); each EVM contract caps 10M per day per direction; admin can pause routes (Amadeus: one route, or `pause_all`).
 - `fillDeadline` is reserved; pass 0. `exclusiveFiller` and `message` must be empty.
