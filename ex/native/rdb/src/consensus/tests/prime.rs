@@ -2,8 +2,7 @@
 
 //PRIME issuance fork: the symbol is created once at the boundary into the
 //per-network issuance epoch (792 mainnet, 462 testnet) with the cold/hot admin
-//keys on the permission list — admin-mintable, pausable, soulbound. The
-//LockupPrime vault stays testnet-only.
+//keys on the permission list — admin-mintable, pausable, soulbound.
 
 use crate::bcat;
 use crate::consensus::bic::prime::{PRIME_ADMIN_COLD, PRIME_ADMIN_HOT, PRIME_ADMIN_HOT_2, PRIME_ISSUANCE_EPOCH, PRIME_ISSUANCE_EPOCH_TESTNET};

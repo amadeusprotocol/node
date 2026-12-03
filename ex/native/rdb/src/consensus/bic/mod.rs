@@ -6,8 +6,6 @@ pub mod contract;
 pub mod epoch;
 pub mod epoch_report;
 pub mod exsss;
-pub mod lockup;
-pub mod lockup_prime;
 pub mod lockup_vault;
 pub mod nft;
 pub mod permission;

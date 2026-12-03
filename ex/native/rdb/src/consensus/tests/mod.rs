@@ -14,6 +14,7 @@ pub mod eth_sepolia_vectors;
 pub mod apply_golden;
 pub mod chain_harness;
 pub mod lockup_vault;
+pub mod balance_snapshot;
 pub mod nft;
 pub mod overlay_ranges;
 pub mod parallel_apply;

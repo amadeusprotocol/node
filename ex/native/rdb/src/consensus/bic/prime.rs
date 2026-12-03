@@ -1,10 +1,6 @@
 //PRIME: the symbol alone is issued at the boundary into the network's issuance
-//epoch (hooked from epoch::next) — admin-mintable, pausable, soulbound. The
-//LockupPrime points vault (lockup_prime.rs) is retired and stays testnet-only;
-//minting is otherwise exclusive to the admin keys. If testnet already lazily
-//created PRIME via LockupPrime, its supply and runtime state are preserved and
-//it is made soulbound while its legacy permission list is replaced with the
-//canonical admins.
+//epoch (hooked from epoch::next) — admin-mintable, pausable, soulbound. Minting
+//is exclusive to the admin keys.
 
 use crate::bcat;
 use crate::consensus::consensus_kv::{kv_increment, kv_put};

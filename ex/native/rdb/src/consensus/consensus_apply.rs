@@ -850,12 +850,7 @@ pub fn call_bic(
             (b"Nft", b"create_collection") => return consensus::bic::nft::call_create_collection(env, args),
             (b"Nft", b"mint") => return consensus::bic::nft::call_mint(env, args),
             (b"Nft", b"update_permission") => return consensus::bic::nft::call_update_permission(env, args),
-            (b"Lockup", b"lock") => return consensus::bic::lockup::call_lock(env, args),
-            (b"Lockup", b"unlock") => return consensus::bic::lockup::call_unlock(env, args),
             (b"Contract", b"deploy") => return consensus::bic::contract::call_deploy(env, args),
-            (b"LockupPrime", b"lock") => return consensus::bic::lockup_prime::call_lock(env, args),
-            (b"LockupPrime", b"unlock") => return consensus::bic::lockup_prime::call_unlock(env, args),
-            (b"LockupPrime", b"daily_checkin") => return consensus::bic::lockup_prime::call_daily_checkin(env, args),
             _ => {}
         }
     }
@@ -901,8 +896,6 @@ pub fn call_bic(
         (b"Nft", b"create_collection") => consensus::bic::nft::call_create_collection(env, args),
         (b"Nft", b"mint") => consensus::bic::nft::call_mint(env, args),
         (b"Nft", b"update_permission") => consensus::bic::nft::call_update_permission(env, args),
-        (b"Lockup", b"lock") => consensus::bic::lockup::call_lock(env, args),
-        (b"Lockup", b"unlock") => consensus::bic::lockup::call_unlock(env, args),
         (b"Contract", b"deploy") => consensus::bic::contract::call_deploy(env, args),
         */
         _ => std::panic::panic_any("invalid_bic_action"),

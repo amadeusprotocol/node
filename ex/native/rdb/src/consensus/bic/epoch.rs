@@ -372,6 +372,30 @@ pub fn next(env: &mut ApplyEnv) {
 
     update_difficulty_and_log_sols(env, epoch_cur, epoch_next, total_sols);
     clear_epoch_data(env);
+
+    if epoch_next == consensus::bic::protocol::snapshot_epoch(env) {
+        take_balance_snapshot(env);
+    }
+}
+
+pub const BALANCE_SNAPSHOT_PREFIX: &[u8] = b"bic:epoch:balance_snapshot:";
+
+//every address with an AMA balance at the snapshot boundary: one key per address
+//holding its balance
+pub fn take_balance_snapshot(env: &mut ApplyEnv) {
+    let mut cursor: Vec<u8> = Vec::new();
+    while let Some((suffix, _)) = kv_get_next(env, b"account:", &cursor) {
+        if suffix.len() < 48 {
+            cursor = suffix;
+            continue;
+        }
+        let owner = suffix[..48].to_vec();
+        cursor = bcat(&[&owner, &[0xff]]);
+        let balance = consensus::bic::coin::balance(env, &owner, b"AMA");
+        if balance > 0 {
+            kv_put(env, &bcat(&[BALANCE_SNAPSHOT_PREFIX, &owner]), balance.to_string().as_bytes());
+        }
+    }
 }
 
 fn net_pflops(env: &mut ApplyEnv, total_sols: i128, height_in_epoch: i128) -> i128 {
