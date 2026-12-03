@@ -19,5 +19,8 @@
   "devDependencies": {
     "vite": "^7.3.7",
     "wrangler": "^4.152.0"
+  },
+  "overrides": {
+    "ws": "^8.22.3"
   }
 }

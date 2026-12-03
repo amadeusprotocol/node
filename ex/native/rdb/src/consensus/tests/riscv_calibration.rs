@@ -60,7 +60,7 @@ fn riscv_cost_calibration() {
 
     use k256::ecdsa::{signature::hazmat::PrehashVerifier, SigningKey, VerifyingKey};
     let sk = SigningKey::from_slice(&[7u8; 32]).unwrap();
-    let (esig, recid) = sk.sign_prehash_recoverable(&msg).unwrap();
+    let (esig, recid) = sk.sign_prehash_recoverable(&msg);
     let ns = best_ns(50, || drop(std::hint::black_box(VerifyingKey::recover_from_prehash(&msg, &esig, recid).unwrap())));
     report("secp256k1 recover", ns, protocol::RISCV_SECP256K1_RECOVER_COST + protocol::RISCV_HOST_CALL_COST);
     let vk = *sk.verifying_key();

@@ -170,10 +170,10 @@ fn secp256k1_host_calls() {
     let contract = install(&chain, KITCHEN);
     let sk = SigningKey::from_slice(&[7u8; 32]).unwrap();
     let hash = [3u8; 32];
-    let (sig, recid) = sk.sign_prehash_recoverable(&hash).unwrap();
+    let (sig, recid) = sk.sign_prehash_recoverable(&hash);
     let out = testnet(&chain, &caller.pk, &contract, b"secp", &[&hash, &sig.to_bytes(), &[recid.to_byte()]]);
     assert_eq!(ok(&out), b"1");
-    assert_eq!(out.logs, vec![sk.verifying_key().to_encoded_point(false).as_bytes().to_vec()]);
+    assert_eq!(out.logs, vec![sk.verifying_key().to_sec1_point(false).as_bytes().to_vec()]);
     let out = testnet(&chain, &caller.pk, &contract, b"secp", &[&hash, &[0u8; 64], &[0]]);
     assert_eq!(ok(&out), b"none");
 }

@@ -461,7 +461,7 @@ fn host(env: &mut ApplyEnv, call: &mut Call, m: &mut Machine) -> Ecall {
             let (hash, sig) = (read(env, m, a0, 32), read(env, m, a1, 64));
             let key = Signature::from_slice(&sig).ok().zip(u8::try_from(a2).ok().and_then(RecoveryId::from_byte)).and_then(|(sig, id)| VerifyingKey::recover_from_prehash(&hash, &sig, id).ok());
             match key {
-                Some(key) => write(env, m, a3, 65, key.to_encoded_point(false).as_bytes()),
+                Some(key) => write(env, m, a3, 65, key.to_sec1_point(false).as_bytes()),
                 None => NOT_FOUND,
             }
         }

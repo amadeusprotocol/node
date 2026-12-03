@@ -1,7 +1,7 @@
 %{
   "bakeware": {:git, "https://github.com/vans163/bakeware", "c7f2c6c77cd6f053d5608ffa4e0b47e42c937349", [branch: "main"]},
   "blake3_ex": {:git, "https://github.com/vans163/blake3", "94e0ca383c2cbe86d09d52344b8a6ed7912ab675", [branch: "finalize_xof"]},
-  "bls_ex": {:git, "https://github.com/amadeusprotocol/bls_ex", "6651824947c3dc9b131e2f79341732fa5c052cf1", []},
+  "bls_ex": {:git, "https://github.com/amadeusprotocol/bls_ex", "ddcb962d2b4502fc6871f14c1f5a312cb08bfeb2", []},
   "certifi": {:hex, :certifi, "2.16.0", "a4edfc1d2da3424d478a3271133bf28e0ec5e6fd8c009aab5a4ae980cb165ce9", [:rebar3], [], "hexpm", "8a64f6669d85e9cc0e5086fcf29a5b13de57a13efa23d3582874b9a19303f184"},
   "comsat": {:git, "https://github.com/vans163/ComSat.git", "cda8f6370a8044d2f2d549e33b811f23dec9f173", []},
   "elixir_make": {:hex, :elixir_make, "0.9.0", "6484b3cd8c0cee58f09f05ecaf1a140a8c97670671a6a0e7ab4dc326c3109726", [:mix], [], "hexpm", "db23d4fd8b757462ad02f8aa73431a426fe6671c80b200d9710caf3d1dd0ffdb"},

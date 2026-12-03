@@ -441,11 +441,12 @@ defmodule ReplicaGen do
   #with the promise may have been lost, and nothing else would ever repeat it
   defp want_entries(state = %{proposer: %{prepared: true, promises: promises}}) do
     now = :erlang.monotonic_time(:millisecond)
+    rooted = DB.Chain.rooted_height() || 0
     Enum.reduce(promises, state, fn({id, window}, state)->
-      Enum.reduce(window, state, fn({_, v}, state)->
+      Enum.reduce(window, state, fn({height, v}, state)->
         key = {:want, id, v.hash}
         last = Map.get(state.pushed, key, now - @push_every_ms)
-        if ReplicaCore.needs_entry?(v.kind) and !held?(v.hash) and now - last >= @push_every_ms do
+        if height > rooted and ReplicaCore.needs_entry?(v.kind) and !held?(v.hash) and now - last >= @push_every_ms do
           send_to_id(state, id, %{op: :want_entry, from: state.my_id, hash: v.hash})
           %{state | pushed: Map.put(state.pushed, key, now)}
         else

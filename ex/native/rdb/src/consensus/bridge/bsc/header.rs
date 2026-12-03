@@ -151,6 +151,6 @@ pub fn sealer(raw: &[u8], chain_id: u64) -> Result<[u8; 20], Error> {
     let sig = Signature::from_slice(&seal[..64]).map_err(|_| Error::BadSeal)?;
     let id = RecoveryId::from_byte(seal[64]).ok_or(Error::BadSeal)?;
     let key = VerifyingKey::recover_from_prehash(&keccak256(&msg), &sig, id).map_err(|_| Error::BadSeal)?;
-    let point = key.to_encoded_point(false);
+    let point = key.to_sec1_point(false);
     Ok(keccak256(&point.as_bytes()[1..])[12..].try_into().unwrap())
 }
