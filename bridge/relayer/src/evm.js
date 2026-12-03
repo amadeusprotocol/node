@@ -23,6 +23,14 @@ export async function retryRateLimited(f, tries = 5) {
   }
 }
 
+//the validator records the light client must adopt to reach h: each record's height is where its set
+//begins, and the set before it is found at record - 1. Oldest first, none when the client is at h already
+export async function recordsBetween(setHeight, h, validatorSet) {
+  const out = []
+  for (let record = (await validatorSet(h)).height; record > setHeight; record = (await validatorSet(record - 1)).height) out.push(record)
+  return out.reverse()
+}
+
 export function createEvmChain({ key, chain, ama, privateKey, paysForDeliveryToAmadeus, log, parentChain }) {
   const provider = new JsonRpcProvider(chain.rpc, chain.chainId, { staticNetwork: true })
   const wallet = new Wallet(privateKey, provider)
@@ -68,24 +76,36 @@ export function createEvmChain({ key, chain, ama, privateKey, paysForDeliveryToA
     log(key, 'consensus', h, tx.hash)
   }
 
+  //every record between the light client's set and h, oldest first (each is proven by the one before).
+  //setHeight is read once: a long lag (an idle route, light clients are stepped by deliveries) must not
+  //spend a subrequest per record on it, and the walk itself is cached (ama.validatorSet), so one cut
+  //short by the budget resumes where it stopped
   async function adoptValidatorRecordsUpTo(h) {
-    const { height: record } = await ama.validatorSet(h)
-    const setHeight = Number(await lc.setHeight())
-    if (record <= setHeight) return
-    const prev = (await ama.validatorSet(record - 1)).height
-    if (prev > setHeight) await adoptValidatorRecordsUpTo(record - 1)
-    await ensureConsensusStored(record - 1)
-    const vr = await ama.validatorRecord(record)
-    const value = fromBase58(vr.value)
-    const tx = await lc.submitValidatorSet(record - 1, value, toSolidityProof(vr.proof), rosterEip(decodeValidatorRecord(value).validators))
-    await tx.wait()
-    log(key, 'validator set', record, tx.hash)
+    for (const record of await recordsBetween(Number(await lc.setHeight()), h, ama.validatorSet)) {
+      await ensureConsensusStored(record - 1)
+      const vr = await ama.validatorRecord(record)
+      const value = fromBase58(vr.value)
+      const tx = await lc.submitValidatorSet(record - 1, value, toSolidityProof(vr.proof), rosterEip(decodeValidatorRecord(value).validators))
+      await tx.wait()
+      log(key, 'validator set', record, tx.hash)
+    }
   }
 
+  //alert (the site's "validator set behind: deliveries to it wait"): only past the lag the sweep allows.
+  //Behind is normal for an idle route (a delivery catches it up), so with setLagMax null it never alerts
   async function amadeusSetLag() {
     const latest = (await ama.validatorSet(await ama.rootedHeight())).height
     const set = Number(await lc.setHeight())
-    return { set, latest, alert: latest - set > AMADEUS_EPOCH_BLOCKS }
+    const sets = Math.ceil(Math.max(0, latest - set) / AMADEUS_EPOCH_BLOCKS)
+    return { set, latest, sets, alert: chain.setLagMax != null && latest - set > Math.max(1, chain.setLagMax) * AMADEUS_EPOCH_BLOCKS }
+  }
+
+  //as the light client's own trust(), its alert ("light client behind: deliveries from it wait") only
+  //past the periods the sweep allows: a chain kept current (BSC) or swept every time keeps its own
+  async function lightClientTrust() {
+    const t = await finality.trust()
+    if (finality.keepCurrent || !chain.lightClientLagMax || t.age == null) return t
+    return { ...t, alert: t.epoch == null || t.age > chain.lightClientLagMax }
   }
 
   async function adoptNewAmadeusValidatorRecord() {
@@ -250,6 +270,6 @@ export function createEvmChain({ key, chain, ama, privateKey, paysForDeliveryToA
     return { key, name: chain.name, head, finalizedHead, gasPrice, l1Fee, adoptNewAmadeusValidatorRecord, keepAmadeusSet, amadeusSetLag, syncAmadeusLightClient: async () => ({}), keepLightClient: async () => ({}), lightClientTrust: async () => ({ receiveOnly: true }),
              deliverAmadeusOrder, findTippedOrders: async () => [], orderCreatedBy: async () => null, deliverToAmadeus: async () => [] }
   }
-  return { key, name: chain.name, head, finalizedHead, gasPrice, l1Fee, adoptNewAmadeusValidatorRecord, keepAmadeusSet, amadeusSetLag, syncAmadeusLightClient: () => (finality.keepCurrent ?? finality.sync)(), keepLightClient, lightClientTrust: () => finality.trust(),
+  return { key, name: chain.name, head, finalizedHead, gasPrice, l1Fee, adoptNewAmadeusValidatorRecord, keepAmadeusSet, amadeusSetLag, syncAmadeusLightClient: () => (finality.keepCurrent ?? finality.sync)(), keepLightClient, lightClientTrust,
            deliverAmadeusOrder, findTippedOrders, orderCreatedBy, deliverToAmadeus }
 }
