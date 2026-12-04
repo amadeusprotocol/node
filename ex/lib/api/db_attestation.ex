@@ -7,8 +7,22 @@ defmodule DB.Attestation do
 
   def consensuses(hash, db_opts \\ %{}) do
     RocksDB.get_prefix("consensus:#{hash}:", db_handle(db_opts, :attestation, %{}))
-    |> Enum.map(& RDB.vecpak_decode( elem(&1,1) ))
+    |> Enum.map(& normalize(RDB.vecpak_decode(elem(&1, 1)), db_opts))
   end
+
+  #consensuses from before the claim fork (epoch 881) signed {entry_hash, mutations_hash} and are
+  #stored under that mutations_hash: read into the claim shape (no state roots, they were not signed)
+  defp normalize(c = %{entry_height: _}, _db_opts), do: c
+  defp normalize(c, db_opts) do
+    entry = DB.Entry.by_hash(c.entry_hash, db_opts)
+    c
+    |> Map.drop(["mutations_hash"])
+    |> Map.merge(%{entry_height: entry && entry.header.height, mutations_hash: c["mutations_hash"] || c[:mutations_hash]})
+  end
+
+  #the key a consensus is stored under: its claim hash, or a pre-fork consensus' mutations_hash
+  def claim_hash(%{mutations_hash: muts}) when is_binary(muts), do: muts
+  def claim_hash(c), do: Claim.hash(c)
 
   def consensus(hash, claim_hash, db_opts \\ %{}) do
     RocksDB.get("consensus:#{hash}:#{claim_hash}", db_handle(db_opts, :attestation, %{}))
@@ -67,7 +81,7 @@ defmodule DB.Attestation do
   defp signer_variant_limit?(consensus, old_consensus, db_opts) do
     added = signed_indexes(consensus.aggsig) -- if(old_consensus, do: signed_indexes(old_consensus.aggsig), else: [])
     others = consensuses(consensus.entry_hash, db_opts)
-    |> Enum.reject(& Claim.hash(&1) == Claim.hash(consensus))
+    |> Enum.reject(& claim_hash(&1) == Claim.hash(consensus))
     |> Enum.map(& signed_indexes(&1.aggsig))
     added == [] or Enum.any?(added, fn idx -> Enum.count(others, & idx in &1) >= @variants_per_validator end)
   end
@@ -85,8 +99,8 @@ defmodule DB.Attestation do
     |> Enum.reduce({nil,nil}, fn(consensus, {best_claim_hash, best_score}) ->
       score = BLS12AggSig.score(consensus.aggsig)
       cond do
-          !best_claim_hash -> {Claim.hash(consensus), score}
-          score > best_score -> {Claim.hash(consensus), score}
+          !best_claim_hash -> {claim_hash(consensus), score}
+          score > best_score -> {claim_hash(consensus), score}
           true -> {best_claim_hash, best_score}
       end
     end)

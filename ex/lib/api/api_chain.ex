@@ -83,9 +83,9 @@ defmodule API.Chain do
         DB.Attestation.consensuses_by_height(height)
         |> Enum.map(fn(c)->
             aggsig = Map.new(Map.take(c.aggsig, [:aggsig, :mask, :mask_active]), fn {k, v} -> {k, Base58.encode(v)} end)
-            Claim.take(c)
+            Map.take(c, [:entry_height, :entry_hash, :root_contractstate, :root_receipts, :mutations_hash])
             |> Map.new(fn {k, v} -> {k, if(is_binary(v), do: Base58.encode(v), else: v)} end)
-            |> Map.merge(%{claim_hash: Base58.encode(Claim.hash(c)), score: BLS12AggSig.score(c.aggsig), aggsig: aggsig})
+            |> Map.merge(%{claim_hash: Base58.encode(DB.Attestation.claim_hash(c)), score: BLS12AggSig.score(c.aggsig), aggsig: aggsig})
         end)
     end
 
