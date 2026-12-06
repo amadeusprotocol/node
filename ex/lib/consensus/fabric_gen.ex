@@ -28,7 +28,7 @@ defmodule FabricGen do
 
   def handle_info(:tick, state) do
     state = if true do tick(state) else state end
-    :erlang.send_after(100, self(), :tick)
+    :erlang.send_after(20, self(), :tick)
 
     if :os.system_time(1000) > state.next_restart do
       {:stop, :shutdown, state}
@@ -42,6 +42,7 @@ defmodule FabricGen do
 
     proc_consensus()
     proc_entries()
+    proc_consensus()
     maybe_produce_state_bundle()
     tick_slot(state)
 
@@ -141,6 +142,7 @@ defmodule FabricGen do
 
     if proc_if_my_slot() do
       proc_entries()
+      proc_consensus()
       #proc_compact()
       if :persistent_term.get(:exit_after_my_slot, nil) do
         :erlang.halt()
