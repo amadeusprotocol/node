@@ -27,3 +27,4 @@ pub mod validator_set;
 pub mod muts_vecpak;
 pub mod chain_index;
 pub mod db_faults;
+pub mod vesting_fork;

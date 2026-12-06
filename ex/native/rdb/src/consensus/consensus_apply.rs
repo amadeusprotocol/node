@@ -864,6 +864,7 @@ pub fn call_bic(
         (b"LockupVault", b"clear_validator") => consensus::bic::lockup_vault::call_clear_validator(env, args),
         (b"LockupVault", b"change_owner") => consensus::bic::lockup_vault::call_change_owner(env, args),
         (b"LockupVault", b"extend_lock") => consensus::bic::lockup_vault::call_extend_lock(env, args),
+        (b"LockupVault", b"claim") => consensus::bic::lockup_vault::call_claim(env, args),
         (b"LockupVault", b"set_commission") => consensus::bic::lockup_vault::call_set_commission(env, args),
 
         (b"Epoch", b"set_emission_address") => consensus::bic::epoch::call_set_emission_address(env, args),

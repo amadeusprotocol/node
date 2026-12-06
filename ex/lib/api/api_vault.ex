@@ -81,6 +81,10 @@ defmodule API.Vault do
             [index_bin(vault_index), :erlang.integer_to_binary(months)], broadcast)
     end
 
+    def claim(from_sk, vault_index, broadcast \\ true) do
+        build(API.maybe_b58(64, from_sk), "claim", [index_bin(vault_index)], broadcast)
+    end
+
     # commission in bps (0..=10000) on validator yield; applies to the caller's pk
     def set_commission(from_sk, bps, broadcast \\ true) when is_integer(bps) do
         build(API.maybe_b58(64, from_sk), "set_commission",

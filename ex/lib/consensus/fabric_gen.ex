@@ -609,6 +609,7 @@ defmodule FabricGen do
 
       :ok = RocksDB.transaction_commit(rtx)
       DB.Entry.store_validator_record_proof(next_entry)
+      FabricSnapshot.maybe_dump_fork_contractstate(height, next_entry.hash)
 
       %{error: :ok, claim_hash: Claim.hash(claim), muts: nil, receipts: receipts}
   end

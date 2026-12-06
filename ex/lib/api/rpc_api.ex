@@ -142,6 +142,10 @@ defmodule RPC.API do
       API.Vault.extend_lock(seed64, vault_index, months, false) |> submit()
     end
 
+    def claim(seed64, vault_index) do
+      API.Vault.claim(seed64, vault_index, false) |> submit()
+    end
+
     def set_commission(seed64, bps) do
       API.Vault.set_commission(seed64, bps, false) |> submit()
     end

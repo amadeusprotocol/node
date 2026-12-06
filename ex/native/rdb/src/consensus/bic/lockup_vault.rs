@@ -72,6 +72,8 @@ pub struct Vault {
     pub validator_pending_epoch: Option<u64>,
     pub unlock_start_epoch: Option<u64>,
     pub unlock_at_epoch: Option<u64>,
+    pub vest_end_epoch: Option<u64>,
+    pub claimed: i128,
 }
 
 impl Vault {
@@ -88,6 +90,23 @@ impl Vault {
             Some(pending_epoch) if epoch >= pending_epoch => self.validator_pending.as_ref(),
             _ => self.validator.as_ref(),
         }
+    }
+
+    pub fn is_vesting(&self) -> bool {
+        self.vest_end_epoch.is_some()
+    }
+
+    pub fn vested(&self, epoch: u64) -> i128 {
+        match self.vest_end_epoch {
+            None => 0,
+            Some(_) if epoch < self.mature_epoch => 0,
+            Some(end) if epoch < end => self.amount * (epoch - self.mature_epoch) as i128 / (end - self.mature_epoch) as i128,
+            Some(_) => self.amount,
+        }
+    }
+
+    pub fn held(&self) -> i128 {
+        self.amount.checked_add(self.accrued).and_then(|v| v.checked_sub(self.claimed)).unwrap_or_else(|| panic_any("vault_amount_overflow"))
     }
 
     pub fn promote_validator(&mut self, current_epoch: u64) {
@@ -108,7 +127,7 @@ impl Vault {
             Some(b) => Term::Binary(b.clone()),
             None => Term::Nil(),
         };
-        Term::PropList(vec![
+        let mut pairs = vec![
             (Term::Binary(b"type".to_vec()), Term::Binary(self.vault_type.clone())),
             (Term::Binary(b"amount".to_vec()), Term::VarInt(self.amount)),
             (Term::Binary(b"accrued".to_vec()), Term::VarInt(self.accrued)),
@@ -121,7 +140,12 @@ impl Vault {
             (Term::Binary(b"validator_pending_epoch".to_vec()), opt_int(self.validator_pending_epoch)),
             (Term::Binary(b"unlock_start_epoch".to_vec()), opt_int(self.unlock_start_epoch)),
             (Term::Binary(b"unlock_at_epoch".to_vec()), opt_int(self.unlock_at_epoch)),
-        ])
+        ];
+        if let Some(end) = self.vest_end_epoch {
+            pairs.push((Term::Binary(b"vest_end_epoch".to_vec()), Term::VarInt(end as i128)));
+            pairs.push((Term::Binary(b"claimed".to_vec()), Term::VarInt(self.claimed)));
+        }
+        Term::PropList(pairs)
     }
 
     pub fn from_term(term: &Term) -> Vault {
@@ -150,6 +174,8 @@ impl Vault {
                 _ => panic_any("invalid_vault_data"),
             }
         };
+        let has = |key: &[u8]| pairs.iter().any(|(k, _)| matches!(k, Term::Binary(b) if b.as_slice() == key));
+        let (vest_end_epoch, claimed) = if has(b"vest_end_epoch") { (Some(uint(b"vest_end_epoch")), int(b"claimed")) } else { (None, 0) };
         Vault {
             vault_type: match get(b"type") {
                 Term::Binary(b) => b.clone(),
@@ -178,6 +204,8 @@ impl Vault {
             validator_pending_epoch: opt_uint(b"validator_pending_epoch"),
             unlock_start_epoch: opt_uint(b"unlock_start_epoch"),
             unlock_at_epoch: opt_uint(b"unlock_at_epoch"),
+            vest_end_epoch,
+            claimed,
         }
     }
 }
@@ -380,6 +408,27 @@ pub fn promote_pending_validators(env: &mut ApplyEnv, epoch: u64) {
 //vaults that remain — matured vaults are closed and thus excluded from stake in the
 //same pass. promotion has already run, so this reads vault.validator directly.
 //BTreeMap keeps iteration deterministic across nodes.
+fn all_vaults(env: &mut ApplyEnv) -> Vec<(Vec<u8>, Vault)> {
+    let mut out = Vec::new();
+    let mut cursor: Vec<u8> = Vec::new();
+    while let Some((suffix, bytes)) = kv_get_next(env, VAULT_KEY_PREFIX, &cursor) {
+        cursor = suffix.clone();
+        if suffix.len() < 48 {
+            panic_any("invalid_vault_key")
+        }
+        out.push((suffix[..48].to_vec(), Vault::from_term(&decode(&bytes).unwrap_or_else(|_| panic_any("invalid_vault_data")))));
+    }
+    out
+}
+
+pub fn vault_owners(env: &mut ApplyEnv) -> Vec<Vec<u8>> {
+    all_vaults(env).into_iter().map(|(owner, _)| owner).collect()
+}
+
+pub fn total_vaulted(env: &mut ApplyEnv) -> i128 {
+    all_vaults(env).iter().map(|(_, v)| v.held()).sum()
+}
+
 pub fn close_matured_and_sum_stakes(env: &mut ApplyEnv, epoch: u64) -> BTreeMap<Vec<u8>, i128> {
     let mut stakes: BTreeMap<Vec<u8>, i128> = BTreeMap::new();
     let mut cursor: Vec<u8> = Vec::new();
@@ -387,7 +436,7 @@ pub fn close_matured_and_sum_stakes(env: &mut ApplyEnv, epoch: u64) -> BTreeMap<
         cursor = suffix.clone();
         let term = decode(&bytes).unwrap_or_else(|_| panic_any("invalid_vault_data"));
         let vault = Vault::from_term(&term);
-        let total = vault.amount.checked_add(vault.accrued).unwrap_or_else(|| panic_any("vault_amount_overflow"));
+        let total = vault.held();
         match vault.unlock_at_epoch {
             Some(at) if epoch >= at => {
                 //matured: auto-close to the owner (leading 48 bytes of the key suffix)
@@ -598,11 +647,71 @@ pub fn call_create(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
         validator_pending_epoch,
         unlock_start_epoch: None,
         unlock_at_epoch: None,
+        vest_end_epoch: None,
+        claimed: 0,
     };
 
     let vault_index = kv_increment(env, &bcat(&[b"bic:lockup_vault:unique_index"]), 1);
     let key = vault_key(&owner, vault_index.to_string().as_bytes());
     store_vault(env, &key, &vault);
+}
+
+pub fn add_vesting(env: &mut ApplyEnv, owner: &[u8], amount: i128, start_epoch: u64, end_epoch: u64) {
+    if amount <= 0 {
+        return;
+    }
+    let existing = vaults_by_owner(env, owner)
+        .into_iter()
+        .find(|(_, v)| v.vest_end_epoch == Some(end_epoch) && v.mature_epoch == start_epoch && v.claimed == 0);
+    let (key, vault) = match existing {
+        Some((index, mut v)) => {
+            v.amount = v.amount.checked_add(amount).unwrap_or_else(|| panic_any("vault_amount_overflow"));
+            (vault_key(owner, &index), v)
+        }
+        None => {
+            let index = kv_increment(env, &bcat(&[b"bic:lockup_vault:unique_index"]), 1);
+            let v = Vault {
+                vault_type: b"vest".to_vec(),
+                amount,
+                accrued: 0,
+                rate_bps: 0,
+                created_epoch: env.caller_env.entry_epoch,
+                mature_epoch: start_epoch,
+                payout_address: None,
+                validator: None,
+                validator_pending: None,
+                validator_pending_epoch: None,
+                unlock_start_epoch: None,
+                unlock_at_epoch: None,
+                vest_end_epoch: Some(end_epoch),
+                claimed: 0,
+            };
+            (vault_key(owner, index.to_string().as_bytes()), v)
+        }
+    };
+    store_vault(env, &key, &vault);
+}
+
+pub fn call_claim(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
+    if args.len() != 1 {
+        panic_any("invalid_args")
+    }
+    let (key, mut vault) = load_caller_vault(env, &args[0]);
+    if !vault.is_vesting() {
+        panic_any("vault_not_vesting")
+    }
+    let due = vault.vested(env.caller_env.entry_epoch) - vault.claimed;
+    if due <= 0 {
+        panic_any("nothing_to_claim")
+    }
+    let owner = env.caller_env.account_caller.clone();
+    kv_increment(env, &bcat(&[b"account:", &owner, b":balance:AMA"]), due);
+    vault.claimed += due;
+    if vault.claimed == vault.amount {
+        kv_delete(env, &key);
+    } else {
+        store_vault(env, &key, &vault);
+    }
 }
 
 pub fn call_unlock(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
@@ -611,6 +720,9 @@ pub fn call_unlock(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     }
     let (key, mut vault) = load_caller_vault(env, &args[0]);
 
+    if vault.is_vesting() {
+        panic_any("vault_is_vesting")
+    }
     if vault.unlock_start_epoch.is_some() {
         panic_any("vault_already_unlocking")
     }
@@ -689,20 +801,8 @@ pub fn call_clear_validator(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     store_vault(env, &key, &vault);
 }
 
-pub fn call_change_owner(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
-    if args.len() != 2 {
-        panic_any("invalid_args")
-    }
-    let (key, vault) = load_caller_vault(env, &args[0]);
-    if vault.unlock_start_epoch.is_some() {
-        panic_any("vault_is_unlocking")
-    }
-    validate_pk(&args[1], "invalid_owner_pk");
-    init_balance_if_missing(env, &args[1]);
-
-    let new_key = vault_key(&args[1], &args[0]);
-    kv_delete(env, &key);
-    store_vault(env, &new_key, &vault);
+pub fn call_change_owner(_env: &mut ApplyEnv, _args: Vec<Vec<u8>>) {
+    panic_any("change_owner_disabled")
 }
 
 pub fn call_extend_lock(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
@@ -710,6 +810,9 @@ pub fn call_extend_lock(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
         panic_any("invalid_args")
     }
     let (key, mut vault) = load_caller_vault(env, &args[0]);
+    if vault.is_vesting() {
+        panic_any("vault_is_vesting")
+    }
     if vault.unlock_start_epoch.is_some() {
         panic_any("vault_is_unlocking")
     }

@@ -1,8 +1,8 @@
 use crate::consensus::bic::coin;
 use crate::consensus::consensus_kv;
 
-pub const FORKHEIGHT: u64 = 0;
-pub const FORKHEIGHT_TESTNET: u64 = 0;
+pub const FORKHEIGHT: u64 = 93_700_000;
+pub const FORKHEIGHT_TESTNET: u64 = 11_800_000;
 
 pub const SNAPSHOT_HEIGHT: u64 = 93_500_000;
 pub const SNAPSHOT_HEIGHT_TESTNET: u64 = 12_500_000;
@@ -23,7 +23,11 @@ pub fn snapshot_epoch(env: &crate::consensus::consensus_apply::ApplyEnv) -> u64 
 }
 
 pub fn forkheight(env: &crate::consensus::consensus_apply::ApplyEnv) -> u64 {
-    if env.testnet {
+    forkheight_for(env.testnet)
+}
+
+pub fn forkheight_for(testnet: bool) -> u64 {
+    if testnet {
         FORKHEIGHT_TESTNET
     } else {
         FORKHEIGHT

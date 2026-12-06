@@ -971,7 +971,7 @@ fn unlocking_vault_allows_repoint_freezes_the_rest() {
     let unlocking = Err("vault_is_unlocking".to_string());
     assert_eq!(chain.call(&w, LV, b"set_payout_address", &[b"1", &validator.pk]), unlocking);
     assert_eq!(chain.call(&w, LV, b"clear_payout_address", &[b"1"]), unlocking);
-    assert_eq!(chain.call(&w, LV, b"change_owner", &[b"1", &validator.pk]), unlocking);
+    assert_eq!(chain.call(&w, LV, b"change_owner", &[b"1", &validator.pk]), Err("change_owner_disabled".to_string()));
     assert_eq!(chain.call(&w, LV, b"extend_lock", &[b"1", b"300"]), unlocking);
 }
 
@@ -1069,7 +1069,7 @@ fn audit_index_args_and_unknown_function() {
     assert_eq!(chain.call(&w, LV, b"unlock", &[b"1", b"1"]), invalid_args);
     assert_eq!(chain.call(&w, LV, b"set_payout_address", &[b"1"]), invalid_args);
     assert_eq!(chain.call(&w, LV, b"extend_lock", &[b"1"]), invalid_args);
-    assert_eq!(chain.call(&w, LV, b"change_owner", &[b"1"]), invalid_args);
+    assert_eq!(chain.call(&w, LV, b"change_owner", &[b"1"]), Err("change_owner_disabled".to_string()));
     assert_eq!(chain.call(&w, LV, b"clear_payout_address", &[]), invalid_args);
     assert_eq!(chain.call(&w, LV, b"set_validator", &[b"1"]), invalid_args);
     assert_eq!(chain.call(&w, LV, b"clear_validator", &[b"1", b"x"]), invalid_args);
@@ -1226,7 +1226,10 @@ fn epoch_751_emission_scenarios_100m_stake() {
         //run the real epoch 751 boundary
         chain.advance_epochs(751);
         chain.advance_blocks(99_999);
-        chain.with_env(&[0u8; 48], |env| next(env));
+        chain.with_env(&[0u8; 48], |env| {
+            env.testnet = false;
+            next(env)
+        });
 
         let total = emission2_total(751);
         let vault_paid = chain.balance(&payee.pk);

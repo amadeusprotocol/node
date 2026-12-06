@@ -106,8 +106,8 @@ defmodule API.Chain do
         tx_pool_size: TXPool.size(),
         cur_validator: DB.Chain.validator_for_height_current() |> Base58.encode(),
         next_validator: DB.Chain.validator_for_height_next() |> Base58.encode(),
-        emission_for_epoch: BIC.Coin.from_flat(RDB.protocol_epoch_emission(epoch)),
-        circulating: (supply && supply.circulating) || BIC.Coin.from_flat(RDB.protocol_circulating_without_burn(epoch)),
+        emission_for_epoch: BIC.Coin.from_flat(RDB.protocol_epoch_emission(epoch, testnet?())),
+        circulating: (supply && supply.circulating) || BIC.Coin.from_flat(RDB.protocol_circulating_without_burn(epoch, testnet?())),
         total_supply: supply && supply.total_supply,
         total_locked: supply && supply.total_locked,
         validators: NodeStatsGen.validators(),
@@ -138,25 +138,17 @@ defmodule API.Chain do
       }
     end
 
-    def total_supply_y3() do
-      cached = :persistent_term.get(:total_supply_y3, nil)
-      if cached do cached else
-        value = BIC.Coin.from_flat(RDB.protocol_circulating_without_burn(500*3))
-        :persistent_term.put(:total_supply_y3, value)
-        value
-      end
-      804_065_972
+    def total_supply_y3(), do: total_supply_after_years(3)
+    def total_supply_y30(), do: total_supply_after_years(30)
+
+    defp total_supply_after_years(years) do
+      API.cached({:total_supply_y, years}, 3_600_000, fn ->
+        epoch = div(RDBProtocol.forkheight(), 100_000) + div(years * 12 * 30 * 86_400 * 2 + 99_999, 100_000)
+        BIC.Coin.from_flat(RDB.protocol_circulating_without_burn(epoch, testnet?()))
+      end)
     end
 
-    def total_supply_y30() do
-      cached = :persistent_term.get(:total_supply_y30, nil)
-      if cached do cached else
-        value = BIC.Coin.from_flat(RDB.protocol_circulating_without_burn(500*30))
-        :persistent_term.put(:total_supply_y30, value)
-        value
-      end
-      1_000_000_000
-    end
+    defp testnet?(), do: !!Application.fetch_env!(:ama, :testnet)
 
     def pflops(height) do
       #A*B=C M=16 K=50240 N=16 u8xi8=i32

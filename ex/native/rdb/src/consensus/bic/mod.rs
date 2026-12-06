@@ -15,6 +15,7 @@ pub mod sol;
 pub mod sol_bloom;
 pub mod sol_difficulty;
 pub mod sol_freivalds;
+pub mod vesting;
 
 pub fn list_of_binaries_to_vecpak(list_of_binaries: Vec<Vec<u8>>) -> Vec<u8> {
     let elements: Vec<vecpak::Term> = list_of_binaries.into_iter().map(|bytes| vecpak::Term::from(vecpak::Term::Binary(bytes))).collect();
