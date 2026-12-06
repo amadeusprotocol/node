@@ -207,6 +207,43 @@ defmodule FabricSnapshot do
     # instead of pulling the full chain history zip.
     # ------------------------------------------------------------------
 
+    def maybe_dump_fork_contractstate(height, entry_hash) do
+      c = RDB.protocol_constants()
+      fork = if Application.fetch_env!(:ama, :testnet), do: c.forkheight_testnet, else: c.forkheight
+      if fork > 0 and height in [fork - 2, fork - 1] do
+        %{db: db} = :persistent_term.get({:rocksdb, Fabric})
+        case RDB.transaction_with_snapshot(db) do
+          {:ok, rtx} -> Task.start(fn -> dump_contractstate(rtx, height, entry_hash) end)
+          err -> IO.inspect {:fork_contractstate_snapshot_failed, height, err}
+        end
+      end
+      :ok
+    end
+
+    def dump_contractstate(rtx, height, entry_hash) do
+      try do
+        %{cf: cf} = :persistent_term.get({:rocksdb, Fabric})
+        path = Path.join(Application.fetch_env!(:ama, :work_folder), "#{height}_contractstate_snapshot_#{Base58.encode(entry_hash)}.zstd")
+        tmp_path = "#{path}.#{:erlang.unique_integer([:positive])}.tmp"
+        {:ok, fd} = :file.open(tmp_path, [:write, :binary, :raw])
+        {:ok, zctx} = :zstd.context(:compress, %{})
+        try do
+          stream_cf(rtx, "contractstate", cf.contractstate, fd, zctx)
+          {:done, tail} = :zstd.finish(zctx, <<>>)
+          :ok = :file.write(fd, tail)
+        after
+          :zstd.close(zctx)
+          :file.close(fd)
+        end
+        :ok = :file.rename(tmp_path, path)
+        IO.puts "FabricSnapshot: contractstate at height #{height} -> #{path}"
+      catch
+        e, r -> IO.inspect {:fork_contractstate_dump_failed, height, e, r}
+      after
+        RDB.transaction_rollback(rtx)
+      end
+    end
+
     def download_and_import_bundle() do
       url = Application.fetch_env!(:ama, :rpc_url) <> "/api/sync/contractstate"
       workdir = Application.fetch_env!(:ama, :work_folder)

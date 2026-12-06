@@ -81,18 +81,26 @@ defmodule NodeStatsGen do
         burn_flat = DB.Chain.balance(BIC.Coin.burn_address())
 
         vaults = scan_vaults()
-        vaulted_flat = Enum.sum_by(vaults, & vfield(&1, :amount) + vfield(&1, :accrued))
+        vaulted_flat = Enum.sum_by(vaults, & vfield(&1, :amount) + vfield(&1, :accrued) - (vfield(&1, :claimed) || 0))
+        lockup_flat = RocksDB.get_prefix("bic:lockup:vault:", opts)
+            |> Enum.sum_by(fn({_key, value})->
+                case String.split(value, "-") do
+                    [_unlock_height, amount, "AMA"] -> :erlang.binary_to_integer(amount)
+                    _ -> 0
+                end
+            end)
+        locked_flat = vaulted_flat + lockup_flat
 
         circulating_flat = wallets_flat - burn_flat
-        total_supply_flat = circulating_flat + vaulted_flat
+        total_supply_flat = circulating_flat + locked_flat
 
         :persistent_term.put({NodeStatsGen, :supply}, %{
             total_supply: BIC.Coin.from_flat(total_supply_flat),
             circulating: BIC.Coin.from_flat(circulating_flat),
-            total_locked: BIC.Coin.from_flat(vaulted_flat),
+            total_locked: BIC.Coin.from_flat(locked_flat),
             total_supply_flat: total_supply_flat,
             circulating_flat: circulating_flat,
-            total_locked_flat: vaulted_flat,
+            total_locked_flat: locked_flat,
             computed_at_height: height,
         })
 
@@ -133,7 +141,7 @@ defmodule NodeStatsGen do
             case vault_validator(vault, epoch) do
                 nil -> acc
                 pk ->
-                    stake = vfield(vault, :amount) + vfield(vault, :accrued)
+                    stake = vfield(vault, :amount) + vfield(vault, :accrued) - (vfield(vault, :claimed) || 0)
                     Map.update(acc, pk, stake, & &1 + stake)
             end
         end)
