@@ -38,6 +38,7 @@ defmodule API.Vault do
             |> maybe_put_pk("owner", opts[:owner], :invalid_owner_pk)
             |> maybe_put_int("unlock_epoch", opts[:unlock_epoch])
             |> maybe_put_int("months", opts[:months])
+            |> maybe_put_int("vest_end_epoch", opts[:vest_end_epoch])
 
         blob = RDB.vecpak_encode(map)
         build(from_sk, "create", [blob], broadcast)

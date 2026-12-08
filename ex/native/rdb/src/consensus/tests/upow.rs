@@ -137,6 +137,7 @@ fn after_the_schedule_upow_pays_from_the_pool_until_it_is_empty() {
     assert!(from_pool && rate > 0);
     let pool = rate + rate / 2;
     chain.put(UPOW_POOL_KEY, pool.to_string().as_bytes());
+    chain.put(&bcat(&[b"account:", &solver.pk, b":attribute:pop"]), b"1");
     set_participation(&chain, &solver, 100);
     chain.put(&bcat(&[b"bic:epoch:validators:height:", format!("{:012}", 0).as_bytes()]), &crate::consensus::bic::list_of_binaries_to_vecpak(vec![solver.pk.to_vec()]));
     at_epoch_end(&mut chain, tail_epoch);
@@ -222,5 +223,123 @@ fn change_owner_is_disabled_on_every_vault() {
     let vest_index = vesting_vaults(&chain, &owner.pk).remove(0).0;
     for index in [b"1".to_vec(), vest_index] {
         assert_eq!(chain.call(&owner, b"LockupVault", b"change_owner", &[&index, &other.pk]), Err("change_owner_disabled".to_string()));
+    }
+}
+
+fn create_vest(chain: &Chain, owner: &Wallet, fields: &[(&[u8], i128)]) -> Result<(), String> {
+    use vecpak::Term;
+    let pairs: Vec<(Term, Term)> = fields.iter().map(|(k, v)| (Term::Binary(k.to_vec()), Term::VarInt(*v))).collect();
+    let blob = vecpak::encode(Term::PropList(pairs)).unwrap();
+    chain.call(owner, b"LockupVault", b"create", &[&blob])
+}
+
+#[test]
+fn a_vest_end_epoch_locks_the_callers_coins_and_releases_them_linearly_via_claim() {
+    let mut chain = Chain::new();
+    chain.advance_epochs(FORK + 10);
+    let owner = chain.wallet(10_000 * AMA);
+    let (start, end) = ((FORK + 20) as i128, (FORK + 120) as i128);
+    let vest = |amount: i128, start: i128, end: i128| create_vest(&chain, &owner, &[(b"amount", amount), (b"unlock_epoch", start), (b"vest_end_epoch", end)]);
+    assert_eq!(vest(20_000 * AMA, start, end), Err("insufficient_funds".to_string()));
+    assert_eq!(vest(999 * AMA, start, end), Err("vault_amount_below_minimum".to_string()));
+    assert_eq!(vest(6_000 * AMA, (FORK + 9) as i128, end), Err("invalid_unlock_epoch".to_string()));
+    assert_eq!(vest(6_000 * AMA, start, start - 1), Err("invalid_vest_end_epoch".to_string()));
+    let now = chain.epoch() as i128;
+    let min = crate::consensus::bic::lockup_vault::UNLOCK_PERIOD_EPOCHS as i128;
+    assert_eq!(vest(6_000 * AMA, now, now), Err("vest_period_too_short".to_string()));
+    assert_eq!(vest(6_000 * AMA, now + 1, now + min - 1), Err("vest_period_too_short".to_string()));
+    assert_eq!(create_vest(&chain, &owner, &[(b"amount", 6_000 * AMA), (b"vest_end_epoch", end)]), Err("invalid_unlock_epoch".to_string()));
+    assert_eq!(create_vest(&chain, &owner, &[(b"amount", 6_000 * AMA), (b"unlock_epoch", start)]), Err("invalid_vault_type".to_string()));
+    assert_eq!(create_vest(&chain, &owner, &[(b"amount", 6_000 * AMA), (b"unlock_epoch", start), (b"vest_end_epoch", end), (b"months", 3)]), Err("months_not_allowed".to_string()));
+    vest(6_000 * AMA, start, end).unwrap();
+
+    let (index, vault) = vesting_vaults(&chain, &owner.pk).remove(0);
+    assert_eq!((chain.balance(&owner.pk), vault.amount, vault.mature_epoch, vault.vest_end_epoch, vault.rate_bps), (4_000 * AMA, 6_000 * AMA, start as u64, Some(end as u64), 0));
+    assert_eq!(chain.call(&owner, b"LockupVault", b"claim", &[&index]), Err("nothing_to_claim".to_string()));
+    chain.advance_epochs(60);
+    chain.call(&owner, b"LockupVault", b"claim", &[&index]).unwrap();
+    assert_eq!(chain.balance(&owner.pk), 4_000 * AMA + 6_000 * AMA * 50 / 100);
+    chain.advance_epochs(100);
+    chain.call(&owner, b"LockupVault", b"claim", &[&index]).unwrap();
+    assert_eq!((chain.balance(&owner.pk), vesting_vaults(&chain, &owner.pk).len()), (10_000 * AMA, 0));
+}
+
+#[test]
+fn a_vesting_create_takes_the_same_owner_validator_and_payout_args_as_any_vault() {
+    use vecpak::Term;
+    let mut chain = Chain::new();
+    chain.advance_epochs(FORK + 10);
+    let (funder, owner, validator, payee) = (chain.wallet(10_000 * AMA), new_wallet(), chain.wallet(AMA), new_wallet());
+    let blob = |validator_pk: &[u8]| {
+        vecpak::encode(Term::PropList(vec![
+            (Term::Binary(b"amount".to_vec()), Term::VarInt(6_000 * AMA)),
+            (Term::Binary(b"unlock_epoch".to_vec()), Term::VarInt((FORK + 20) as i128)),
+            (Term::Binary(b"vest_end_epoch".to_vec()), Term::VarInt((FORK + 120) as i128)),
+            (Term::Binary(b"owner".to_vec()), Term::Binary(owner.pk.to_vec())),
+            (Term::Binary(b"validator".to_vec()), Term::Binary(validator_pk.to_vec())),
+            (Term::Binary(b"payout_address".to_vec()), Term::Binary(payee.pk.to_vec())),
+        ]))
+        .unwrap()
+    };
+    let create = |blob: Vec<u8>| chain.call(&funder, b"LockupVault", b"create", &[&blob]);
+    assert_eq!(create(blob(&validator.pk)), Err("validator_pop_missing".to_string()));
+    assert_eq!(create(blob(&[1u8; 48])), Err("invalid_validator_pk".to_string()));
+    let pop = crate::consensus::bls12_381::sign(&validator.sk, &validator.pk, crate::consensus::aggsig::DST_POP).unwrap();
+    chain.call(&validator, b"Epoch", b"register_pop", &[&validator.pk, &pop]).unwrap();
+    create(blob(&validator.pk)).unwrap();
+
+    assert!(vesting_vaults(&chain, &funder.pk).is_empty());
+    let (_, vault) = vesting_vaults(&chain, &owner.pk).remove(0);
+    assert_eq!((chain.balance(&funder.pk), vault.amount, vault.rate_bps), (4_000 * AMA, 6_000 * AMA, 0));
+    assert_eq!((vault.validator_pending, vault.payout_address), (Some(validator.pk.to_vec()), Some(payee.pk.to_vec())));
+    assert_eq!(vault.validator_pending_epoch, Some(chain.epoch() + crate::consensus::bic::lockup_vault::VALIDATOR_CHANGE_QUEUE_EPOCHS));
+}
+
+#[test]
+fn a_validator_needs_a_registered_pop_to_enter_the_set() {
+    use crate::consensus::bic::epoch::kv_get_trainers;
+    let mut chain = Chain::new();
+    let (staked, staked_pop, solver, solver_pop) = (new_wallet(), new_wallet(), new_wallet(), new_wallet());
+    for (i, validator) in [&staked, &staked_pop].into_iter().enumerate() {
+        chain.put(&bcat(&[b"bic:lockup_vault:vault:", &validator.pk, b":", (i + 1).to_string().as_bytes()]), &{
+            let mut vault = vesting_template(1_000_000 * AMA);
+            vault.validator = Some(validator.pk.to_vec());
+            vecpak::encode(vault.to_term()).unwrap()
+        });
+    }
+    for with_pop in [&staked_pop, &solver_pop] {
+        chain.put(&bcat(&[b"account:", &with_pop.pk, b":attribute:pop"]), b"1");
+    }
+    chain.put(b"bic:epoch:diff_bits", b"24");
+    chain.put(&bcat(&[b"bic:epoch:validators:height:", format!("{:012}", 0).as_bytes()]), &crate::consensus::bic::list_of_binaries_to_vecpak(vec![solver.pk.to_vec(), solver_pop.pk.to_vec()]));
+    for s in [&solver, &solver_pop] {
+        chain.put(&bcat(&[b"bic:epoch:solutions_count:", &s.pk]), b"5");
+    }
+    at_epoch_end(&mut chain, FORK);
+    mainnet_next(&chain);
+    chain.advance_blocks(1);
+    let mut set = chain.with_env(&[0u8; 48], |env| kv_get_trainers(env, env.caller_env.entry_height));
+    set.sort();
+    let mut expected = vec![staked_pop.pk.to_vec(), solver_pop.pk.to_vec()];
+    expected.sort();
+    assert_eq!(set, expected);
+}
+
+fn vesting_template(amount: i128) -> Vault {
+    Vault {
+        vault_type: b"og".to_vec(),
+        amount,
+        accrued: 0,
+        rate_bps: 0,
+        created_epoch: 0,
+        mature_epoch: 0,
+        payout_address: None,
+        validator: None,
+        validator_pending: None,
+        validator_pending_epoch: None,
+        unlock_start_epoch: None,
+        unlock_at_epoch: None,
+        vest_end_epoch: None,
+        claimed: 0,
     }
 }

@@ -102,6 +102,7 @@ fn validator_set_epoch_boundary_resets_roster_after_accounting_for_removals() {
     chain.put(&key(0), &crate::consensus::bic::list_of_binaries_to_vecpak(roster.clone()));
     for pk in &roster {
         chain.put(&[b"bic:epoch:solutions_count:".as_slice(), pk].concat(), b"1");
+        chain.put(&[b"account:".as_slice(), pk, b":attribute:pop"].concat(), b"1");
     }
     chain.put(b"bic:epoch:diff_bits", b"24");
     chain.height = 99_999;

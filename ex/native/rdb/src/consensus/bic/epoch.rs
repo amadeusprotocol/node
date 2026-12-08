@@ -301,22 +301,27 @@ const SOLVER_VALIDATOR_SLOTS: usize = 33;
 
 //validator set: every >=1m-stake vault validator + top 33 solvers,
 //deduped, no fixed size cap.
-fn build_and_shuffle_new_validators(env: &ApplyEnv, leaders: &Vec<(Vec<u8>, i128)>, vault_stakes: &BTreeMap<Vec<u8>, i128>) -> Vec<Vec<u8>> {
+fn build_and_shuffle_new_validators(env: &mut ApplyEnv, leaders: &Vec<(Vec<u8>, i128)>, vault_stakes: &BTreeMap<Vec<u8>, i128>) -> Vec<Vec<u8>> {
     let mut new_validators: Vec<Vec<u8>> = Vec::new();
 
     //vault-backed validators with at least VALIDATOR_MIN_STAKE (1m AMA amount+accrued)
     for (validator, stake) in vault_stakes {
-        if *stake >= consensus::bic::lockup_vault::VALIDATOR_MIN_STAKE {
+        if *stake >= consensus::bic::lockup_vault::VALIDATOR_MIN_STAKE && has_pop(env, validator) {
             new_validators.push(validator.clone());
         }
     }
 
     //top SOLVER_VALIDATOR_SLOTS solvers (leaders are pre-sorted by sol count desc,
     //so a low-sol solver only enters if fewer than 33 out-sol it)
-    let top_solvers = leaders
-        .iter()
-        .map(|(pk, _)| pk.clone())
-        .take(SOLVER_VALIDATOR_SLOTS);
+    let mut top_solvers: Vec<Vec<u8>> = Vec::new();
+    for (pk, _) in leaders {
+        if top_solvers.len() == SOLVER_VALIDATOR_SLOTS {
+            break;
+        }
+        if has_pop(env, pk) {
+            top_solvers.push(pk.clone());
+        }
+    }
     new_validators.extend(top_solvers);
 
     //a vault validator may also be a top solver; keep first occurrence

@@ -423,11 +423,11 @@ impl ArgMap {
     }
 }
 
-const CREATE_KEYS: &[&[u8]] = &[b"amount", b"tier", b"validator", b"payout_address", b"owner", b"unlock_epoch", b"months"];
+const CREATE_KEYS: &[&[u8]] = &[b"amount", b"tier", b"validator", b"payout_address", b"owner", b"unlock_epoch", b"months", b"vest_end_epoch"];
 
 //args: a single vecpak map (tag 7) with keys:
 //  amount         (int,  required)
-//  tier           (bin,  required) — "og" | "3m" | "6m" | "12m"
+//  tier           (bin,  required unless vesting) — "og" | "3m" | "6m" | "12m"
 //  validator      (bin pk, optional) — enters the 2-epoch validator queue, same
 //                 as a later set_validator (not live until it posts)
 //  payout_address (bin pk, optional) — recorded on the vault
@@ -438,6 +438,10 @@ const CREATE_KEYS: &[&[u8]] = &[b"amount", b"tier", b"validator", b"payout_addre
 //                 schedule, never earlier (an earlier value is ignored).
 //  months         (int,  optional) — og tier only: lock length in months
 //                 (default 0). rejected on any other tier.
+//  vest_end_epoch (int,  optional) — makes it a vesting vault: no tier or APY,
+//                 nothing is claimable before unlock_epoch (required, the
+//                 cliff), then it releases linearly to vest_end_epoch via claim.
+//                 cliff + vesting must span at least UNLOCK_PERIOD_EPOCHS
 pub fn call_create(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     if !env.testnet {
         panic_any("vault_creation_disabled")
@@ -445,22 +449,51 @@ pub fn call_create(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     let map = ArgMap::parse(&args, CREATE_KEYS);
 
     let amount = map.require_int(b"amount", "invalid_amount");
-    let tier = map.require_bin(b"tier", "invalid_vault_type");
-    let (rate_bps, tier_duration) = tier_params(&tier, env.caller_env.entry_epoch);
-    let duration_epochs = match map.opt_int(b"months", "invalid_months") {
-        Some(_) if tier.as_slice() != b"og" => panic_any("months_not_allowed"),
-        Some(m) => {
-            let m = u64::try_from(m).unwrap_or_else(|_| panic_any("invalid_months"));
-            if m > MAX_LOCK_MONTHS {
-                panic_any("invalid_months")
+    let vest_end_epoch = map.opt_int(b"vest_end_epoch", "invalid_vest_end_epoch").map(|v| u64::try_from(v).unwrap_or_else(|_| panic_any("invalid_vest_end_epoch")));
+    let entry_epoch = env.caller_env.entry_epoch;
+    let unlock_epoch = map.opt_int(b"unlock_epoch", "invalid_unlock_epoch");
+
+    let (tier, rate_bps, mature_epoch) = match vest_end_epoch {
+        Some(end) => {
+            if map.opt_int(b"months", "invalid_months").is_some() {
+                panic_any("months_not_allowed")
             }
-            months_to_epochs(m)
+            let start = u64::try_from(unlock_epoch.unwrap_or_else(|| panic_any("invalid_unlock_epoch"))).unwrap_or_else(|_| panic_any("invalid_unlock_epoch"));
+            if start < entry_epoch {
+                panic_any("invalid_unlock_epoch")
+            }
+            if end < start {
+                panic_any("invalid_vest_end_epoch")
+            }
+            if end < entry_epoch.saturating_add(UNLOCK_PERIOD_EPOCHS) {
+                panic_any("vest_period_too_short")
+            }
+            (b"vest".to_vec(), 0, start)
         }
-        None => tier_duration,
+        None => {
+            let tier = map.require_bin(b"tier", "invalid_vault_type");
+            let (rate_bps, tier_duration) = tier_params(&tier, entry_epoch);
+            let duration_epochs = match map.opt_int(b"months", "invalid_months") {
+                Some(_) if tier.as_slice() != b"og" => panic_any("months_not_allowed"),
+                Some(m) => {
+                    let m = u64::try_from(m).unwrap_or_else(|_| panic_any("invalid_months"));
+                    if m > MAX_LOCK_MONTHS {
+                        panic_any("invalid_months")
+                    }
+                    months_to_epochs(m)
+                }
+                None => tier_duration,
+            };
+            let tier_mature = entry_epoch.saturating_add(duration_epochs);
+            let mature_epoch = match unlock_epoch {
+                Some(v) if v > tier_mature as i128 => u64::try_from(v).unwrap_or_else(|_| panic_any("invalid_unlock_epoch")),
+                _ => tier_mature,
+            };
+            (tier, rate_bps, mature_epoch)
+        }
     };
 
     let caller = env.caller_env.account_caller.clone();
-
     if amount < MIN_VAULT_AMOUNT {
         panic_any("vault_amount_below_minimum")
     }
@@ -493,13 +526,6 @@ pub fn call_create(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
         None => caller.clone(),
     };
 
-    let entry_epoch = env.caller_env.entry_epoch;
-    let tier_mature = entry_epoch.saturating_add(duration_epochs);
-    let mature_epoch = match map.opt_int(b"unlock_epoch", "invalid_unlock_epoch") {
-        Some(v) if v > tier_mature as i128 => u64::try_from(v).unwrap_or_else(|_| panic_any("invalid_unlock_epoch")),
-        _ => tier_mature,
-    };
-
     kv_increment(env, &bcat(&[b"account:", &caller, b":balance:AMA"]), -amount);
 
     //a validator chosen at creation enters the same 2-epoch queue as a later
@@ -519,7 +545,7 @@ pub fn call_create(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
         validator_pending_epoch,
         unlock_start_epoch: None,
         unlock_at_epoch: None,
-        vest_end_epoch: None,
+        vest_end_epoch,
         claimed: 0,
     };
 
