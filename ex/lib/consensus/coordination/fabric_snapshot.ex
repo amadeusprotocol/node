@@ -207,19 +207,6 @@ defmodule FabricSnapshot do
     # instead of pulling the full chain history zip.
     # ------------------------------------------------------------------
 
-    def maybe_dump_fork_contractstate(height, entry_hash) do
-      c = RDB.protocol_constants()
-      fork = if Application.fetch_env!(:ama, :testnet), do: c.forkheight_testnet, else: c.forkheight
-      if fork > 0 and height in [fork - 2, fork - 1] do
-        %{db: db} = :persistent_term.get({:rocksdb, Fabric})
-        case RDB.transaction_with_snapshot(db) do
-          {:ok, rtx} -> Task.start(fn -> dump_contractstate(rtx, height, entry_hash) end)
-          err -> IO.inspect {:fork_contractstate_snapshot_failed, height, err}
-        end
-      end
-      :ok
-    end
-
     def dump_contractstate(rtx, height, entry_hash) do
       try do
         %{cf: cf} = :persistent_term.get({:rocksdb, Fabric})

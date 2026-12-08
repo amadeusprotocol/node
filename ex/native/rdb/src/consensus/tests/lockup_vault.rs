@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use crate::bcat;
-use crate::consensus::bic::coin::{from_flat, to_flat};
+use crate::consensus::bic::coin::to_flat;
 use crate::consensus::bic::lockup_vault::{
     commission_bps_for_epoch, days_to_epochs, months_to_epochs, promote_pending_validators, tier_params, vaults_by_owner, Vault, BONUS_END_EPOCH,
     COMMISSION_RAISE_QUEUE_EPOCHS, MAX_LOCK_MONTHS, MIN_VAULT_AMOUNT, UNLOCK_PERIOD_EPOCHS, VALIDATOR_CHANGE_QUEUE_EPOCHS,
@@ -136,7 +136,7 @@ fn create_happy_path() {
     assert_eq!(vault.rate_bps, 2000); //15% + 5% bonus, locked in
     assert_eq!(vault.created_epoch, 0);
     assert_eq!(vault.mature_epoch, 623);
-    assert_eq!(vault.payout_address, None); //no payout address: yield compounds
+    assert_eq!(vault.payout_address, None);
     assert_eq!(vault.validator, None);
     assert_eq!(vault.unlock_start_epoch, None);
     assert_eq!(vault.unlock_at_epoch, None);
@@ -708,7 +708,7 @@ fn payout_address_lifecycle() {
     let payee = new_wallet();
     let payee2 = new_wallet();
 
-    //created with an explicit payout address: yield distributes there
+    //created with an explicit payout address
     create_call(
         &chain,
         &w,
@@ -721,19 +721,16 @@ fn payout_address_lifecycle() {
     .unwrap();
     let vault = get_vault(&chain, &w.pk, 1);
     assert_eq!(vault.payout_address, Some(payee.pk.to_vec()));
-    assert!(!vault.accrues_to_vault());
 
-    //cleared: yield accrues (compounds) into the vault
+    //cleared
     chain.call(&w, LV, b"clear_payout_address", &[b"1"]).unwrap();
     let vault = get_vault(&chain, &w.pk, 1);
     assert_eq!(vault.payout_address, None);
-    assert!(vault.accrues_to_vault());
 
     //set/updated again: distributes to the new address
     chain.call(&w, LV, b"set_payout_address", &[b"1", &payee2.pk]).unwrap();
     let vault = get_vault(&chain, &w.pk, 1);
     assert_eq!(vault.payout_address, Some(payee2.pk.to_vec()));
-    assert!(!vault.accrues_to_vault());
 
     let junk_pk = [7u8; 48];
     assert_eq!(chain.call(&w, LV, b"set_payout_address", &[b"1", &junk_pk]), Err("invalid_payout_pk".to_string()));
@@ -998,8 +995,7 @@ fn rate_stays_locked_past_maturity_and_through_unlock() {
     assert_eq!(vault.mature_epoch, 623);
     assert_eq!(vault.rate_bps, 2000);
 
-    //queueing the unlock keeps the locked rate; the vault keeps earning per
-    //pay_epoch_yield until it is withdrawn
+    //queueing the unlock keeps the locked rate
     chain.call(&w, LV, b"unlock", &[b"1"]).unwrap();
     let vault = get_vault(&chain, &w.pk, 1);
     assert_eq!(vault.unlock_start_epoch, Some(1000));
@@ -1180,80 +1176,6 @@ fn cluster_of_validators_stays_in_sync() {
     }
 }
 
-//end-to-end emission snapshot: the real epoch::next boundary at epoch 751 with
-//100m AMA staked across 100 vaults at 20% APY, at net pflops 1, 5, and 50.
-//prints the full money flow; run with --nocapture to see it.
-#[test]
-fn epoch_751_emission_scenarios_100m_stake() {
-    use crate::consensus::bic::epoch::{emission2_total, next, SOLVER_ACCRUED_POOL_KEY, TREASURY_DONATION_ADDRESS, VAULT_ACCRUED_POOL_KEY};
-
-    for &target_pflops in &[1i128, 5, 50] {
-        let mut chain = Chain::new();
-        let creator = chain.wallet(to_flat(200_000_000));
-        let payee = new_wallet();
-        let validator = new_wallet();
-        register_pop(&chain, &validator);
-        let solver = new_wallet();
-
-        //100 vaults x 1m AMA, 12m tier (locks 2000 bps = 20% pre-1150), yield
-        //distributes to payee, all backing `validator`
-        for _ in 0..100 {
-            create_call(
-                &chain,
-                &creator,
-                vec![
-                    (b"amount", Term::VarInt(to_flat(1_000_000))),
-                    (b"tier", Term::Binary(b"12m".to_vec())),
-                    (b"payout_address", Term::Binary(payee.pk.to_vec())),
-                    (b"validator", Term::Binary(validator.pk.to_vec())),
-                ],
-            )
-            .unwrap();
-        }
-
-        //epoch's validator set: the vault-backed validator plus the solver
-        let set = crate::consensus::bic::list_of_binaries_to_vecpak(vec![validator.pk.to_vec(), solver.pk.to_vec()]);
-        chain.put(&bcat(&[b"bic:epoch:validators:height:", format!("{:012}", 0).as_bytes()]), &set);
-        chain.put(b"bic:epoch:diff_bits", b"24");
-
-        //sol count that lands net pflops exactly on target at the 751 boundary
-        //(pflops = sols * 2^diff_bits * OPS / ((height_in_epoch + 2) * 5e14), floored)
-        let per_sol: i128 = (1i128 << 24) * 25_722_880;
-        let denom: i128 = (99_999 + 2) * 500_000_000_000_000;
-        let sols = target_pflops * denom / per_sol + 1;
-        chain.put(&bcat(&[b"bic:epoch:solutions_count:", &solver.pk]), sols.to_string().as_bytes());
-
-        //run the real epoch 751 boundary
-        chain.advance_epochs(751);
-        chain.advance_blocks(99_999);
-        chain.with_env(&[0u8; 48], |env| {
-            env.testnet = false;
-            next(env)
-        });
-
-        let total = emission2_total(751);
-        let vault_paid = chain.balance(&payee.pk);
-        let solver_paid = chain.balance(&solver.pk);
-        let treasury = chain.balance(TREASURY_DONATION_ADDRESS.as_slice());
-        let vault_pool = chain.get(VAULT_ACCRUED_POOL_KEY).and_then(|v| atoi::atoi::<i128>(&v)).unwrap_or(0);
-        let solver_pool = chain.get(SOLVER_ACCRUED_POOL_KEY).and_then(|v| atoi::atoi::<i128>(&v)).unwrap_or(0);
-
-        println!("=== epoch 751 boundary, net pflops {} ===", target_pflops);
-        println!("  total emission curve: {:>12.3} AMA", from_flat(total));
-        println!("  vault half:           {:>12.3} AMA", from_flat(total / 2));
-        println!("  solver half:          {:>12.3} AMA", from_flat(total - total / 2));
-        println!("  vault APY paid:       {:>12.3} AMA (100m at 20%, pflops-independent until epoch 1150)", from_flat(vault_paid));
-        println!("  solver paid:          {:>12.3} AMA ({}% participation)", from_flat(solver_paid), target_pflops.min(100));
-        println!("  treasury tax (25%):   {:>12.3} AMA", from_flat(treasury));
-        println!("  vault pool carry:     {:>12.3} AMA", from_flat(vault_pool));
-        println!("  solver pool carry:    {:>12.3} AMA", from_flat(solver_pool));
-        println!("  minted this epoch:    {:>12.3} AMA (paid + tax; pools stay unminted)", from_flat(vault_paid + solver_paid + treasury));
-
-        //conservation: paid + tax + carried pools == the emission curve, exactly
-        assert_eq!(vault_paid + solver_paid + treasury + vault_pool + solver_pool, total);
-    }
-}
-
 #[test]
 fn commission_raise_queues_cut_is_instant() {
     let mut chain = Chain::new();
@@ -1289,104 +1211,6 @@ fn commission_raise_queues_cut_is_instant() {
     assert_eq!(bps_at(&chain, chain.epoch() + COMMISSION_RAISE_QUEUE_EPOCHS), 1000);
 }
 
-#[test]
-fn commission_skims_vault_yield_at_boundary() {
-    let mut chain = Chain::new();
-    let w = chain.wallet(to_flat(2_000_000));
-    let payee = new_wallet();
-    let validator = new_wallet();
-    register_pop(&chain, &validator);
-    let emis = new_wallet();
-
-    //1m AMA at 20% (12m tier), yield to payee, backing `validator`
-    create_call(
-        &chain,
-        &w,
-        vec![
-            (b"amount", Term::VarInt(to_flat(1_000_000))),
-            (b"tier", Term::Binary(b"12m".to_vec())),
-            (b"payout_address", Term::Binary(payee.pk.to_vec())),
-            (b"validator", Term::Binary(validator.pk.to_vec())),
-        ],
-    )
-    .unwrap();
-
-    //validator prices a 25% commission (live from epoch 3) routed to its emission address
-    chain.call_as(&validator.pk, LV, b"set_commission", &[b"2500"]).unwrap();
-    chain.call_as(&validator.pk, b"Epoch", b"set_emission_address", &[&emis.pk]).unwrap();
-
-    let set = crate::consensus::bic::list_of_binaries_to_vecpak(vec![validator.pk.to_vec()]);
-    chain.put(&bcat(&[b"bic:epoch:validators:height:", format!("{:012}", 0).as_bytes()]), &set);
-    chain.put(b"bic:epoch:diff_bits", b"24");
-
-    //run the boundary ending epoch 3: the queued validator posted long ago and the
-    //raised commission is live for exactly this payout
-    chain.advance_epochs(COMMISSION_RAISE_QUEUE_EPOCHS);
-    chain.advance_blocks(99_999);
-    chain.with_env(&[0u8; 48], |env| crate::consensus::bic::epoch::next(env));
-
-    let per_epoch = to_flat(1_000_000) * 2000 / 6_307_200;
-    let commission = per_epoch * 2500 / 10_000;
-    assert_eq!(chain.balance(&emis.pk), commission);
-    assert_eq!(chain.balance(&payee.pk), per_epoch - commission);
-    assert_eq!(chain.balance(&validator.pk), 0); //routed to emission_address, not the pk
-}
-
-//Finding 2 regression: a validator slashed at the exact boundary height posts its
-//trimmed set to <B+1>; next() must read trainers there (not the pre-slash set at
-//<=B>) so the slashed validator earns nothing this epoch. Staged without BLS by
-//placing the validator lists directly. With the fix, reading at entry_height+1
-//sees the boundary slash; without it (reading entry_height) the slashed validator
-//would still be paid.
-#[test]
-fn boundary_slash_denies_yield_to_slashed_validators_backers() {
-    let mut chain = Chain::new();
-    let w = chain.wallet(to_flat(1_000_000));
-    let good = new_wallet(); //stays a validator through the boundary
-    register_pop(&chain, &good);
-    let bad = new_wallet(); //"slashed" at the boundary block
-    register_pop(&chain, &bad);
-    let payee_good = new_wallet();
-    let payee_bad = new_wallet();
-
-    //two 5000 AMA / 12m vaults (below the 1m stake threshold, so bad can't re-enter
-    //the set via the vault-stake path); each distributes yield to its payee
-    for (validator, payee) in [(&good.pk, &payee_good.pk), (&bad.pk, &payee_bad.pk)] {
-        create_call(
-            &chain,
-            &w,
-            vec![
-                (b"amount", Term::VarInt(to_flat(5000))),
-                (b"tier", Term::Binary(b"12m".to_vec())),
-                (b"payout_address", Term::Binary(payee.to_vec())),
-                (b"validator", Term::Binary(validator.to_vec())),
-            ],
-        )
-        .unwrap();
-    }
-
-    //epoch 1's standing validator set (key 100_000) has both; the boundary slash
-    //(key 200_000 == B+1 for the boundary at B=199_999) drops bad
-    let key = |h: u64| bcat(&[b"bic:epoch:validators:height:", format!("{:012}", h).as_bytes()]);
-    chain.put(&key(100_000), &crate::consensus::bic::list_of_binaries_to_vecpak(vec![good.pk.to_vec(), bad.pk.to_vec()]));
-    chain.put(&key(200_000), &crate::consensus::bic::list_of_binaries_to_vecpak(vec![good.pk.to_vec()]));
-    chain.put(b"bic:epoch:diff_bits", b"24");
-
-    //run the boundary ending epoch 1 (height 199_999); both vaults' validators
-    //promote at epoch_next=2 first thing in next()
-    chain.advance_epochs(1);
-    chain.advance_blocks(99_999);
-    chain.with_env(&[0u8; 48], |env| crate::consensus::bic::epoch::next(env));
-
-    //good is in the (post-slash) set -> its backer is paid the full epoch yield;
-    //bad was slashed at the boundary -> its backer gets nothing
-    let due = to_flat(5000) * 2000 / 6_307_200;
-    assert_eq!(chain.balance(&payee_good.pk), due);
-    assert_eq!(chain.balance(&payee_bad.pk), 0);
-}
-
-//once an unlocked vault's window elapses, the boundary entering unlock_at_epoch
-//auto-closes it: full contents to the owner, no manual withdraw needed.
 #[test]
 fn matured_vault_auto_closes_to_owner_at_boundary() {
     let mut chain = Chain::new();

@@ -992,7 +992,6 @@ dependencies = [
  "ed25519-dalek",
  "group 0.13.0",
  "k256",
- "num-bigint",
  "rand",
  "rayon",
  "rust-librocksdb-sys",

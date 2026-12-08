@@ -1,20 +1,12 @@
 use crate::consensus::aggsig::DST_MOTION;
 use crate::{bcat, consensus};
-use num_bigint::BigUint;
 use std::collections::{BTreeMap, HashSet};
 use std::panic::panic_any;
 
-use crate::consensus::bic::protocol;
 use crate::consensus::consensus_apply::ApplyEnv;
 use crate::consensus::consensus_kv::{kv_delete, kv_exists, kv_get, kv_get_next, kv_get_prev_or_first, kv_increment, kv_put, kv_set_bit};
 
-pub const EPOCH_EMISSION_BASE: i128 = 1_000_000_000_000_000;
 pub const EPOCH_INTERVAL: i128 = 100_000;
-
-//protocol fee: 25% of paid solver and vault emission routed to the treasury pool, comparable
-//to the founders/dev fees other L1s carry (e.g. Zcash's ~20% founders reward) — funds the
-//treasury and network upkeep, not a discretionary skim
-pub const NETWORK_TAX_BPS: i128 = 2_500; //25%
 
 pub const SOLVER_PARTICIPATION_TARGET: i128 = 100;
 
@@ -22,90 +14,10 @@ pub const SOLVER_PARTICIPATION_TARGET: i128 = 100;
 //at least this percentage
 pub const SOLVER_PARTICIPATION_FLOOR: i128 = 10;
 
-pub const PARTICIPATION_VAULT_EPOCH: u64 = 1150;
-
-//per-epoch emission not disbursed carries over in these pools: the vault pool feeds
-//back into future vault APY budgets (and funds the network tax); the solver pool
-//just accumulates for now (disposition TBD).
-pub const VAULT_ACCRUED_POOL_KEY: &[u8] = b"bic:epoch:vault_accrued_pool";
-pub const SOLVER_ACCRUED_POOL_KEY: &[u8] = b"bic:epoch:solver_accrued_pool";
-
 pub const TREASURY_DONATION_ADDRESS: &[u8; 48] = &[
     140, 71, 6, 83, 31, 185, 171, 240, 47, 5, 14, 246, 98, 23, 105, 24, 183, 118, 193, 92, 66, 82, 64, 5, 239, 255, 254, 87, 139, 252, 148, 176, 113, 6, 207,
     153, 51, 25, 202, 45, 48, 153, 223, 248, 219, 210, 80, 254,
 ];
-
-pub fn epoch_emission(epoch: u64) -> i128 {
-    epoch_emission_1(epoch, EPOCH_EMISSION_BASE)
-}
-
-fn epoch_emission_1(epoch: u64, acc: i128) -> i128 {
-    if epoch == 0 {
-        acc
-    } else {
-        let sub = acc.checked_mul(333).expect("i128_overflow") / 1_000_000;
-        let emitted = acc.saturating_sub(sub);
-        epoch_emission_1(epoch - 1, emitted)
-    }
-}
-
-pub fn circulating_without_burn(epoch: u64) -> i128 {
-    fn rec(n: u64, acc: i128) -> i128 {
-        if n == 0 {
-            acc
-        } else {
-            rec(n - 1, acc + epoch_emission_active(n))
-        }
-    }
-    rec(epoch, 0)
-}
-
-//---- emission curve v2 (Shenron), active from EMISSION2_EPOCH ----
-//the documented total per-epoch emission, 1,430,936,428 / (epoch - 20)^1.3,
-//with the +72 offset anchoring the epoch 750 activation at the documented
-//curve's epoch 842 value (~232.4k AMA). from EMISSION2_EPOCH on this replaces
-//the legacy geometric decay as the per-epoch total; distribution is unchanged.
-pub const EMISSION2_EPOCH: u64 = 750;
-pub const EMISSION2_NUMERATOR: i128 = 1_430_936_428 * 1_000_000_000;
-pub const EMISSION2_OFFSET: u64 = 72;
-
-//x^1.3 computed exactly in integers as floor((x^13)^(1/10))
-pub fn emission2_total(epoch: u64) -> i128 {
-    let x = BigUint::from(epoch.saturating_add(EMISSION2_OFFSET));
-    let denom = x.pow(13).nth_root(10);
-    let total = BigUint::from(EMISSION2_NUMERATOR as u128) / denom;
-    u128::try_from(total).map(|v| v.min(i128::MAX as u128) as i128).unwrap_or(i128::MAX)
-}
-
-//the per-epoch emission active at `epoch`: the v2 curve from EMISSION2_EPOCH
-//on, the legacy decay before it. single source of truth for minting, supply
-//accounting, and the emission API so the switch is uniform.
-pub fn epoch_emission_active(epoch: u64) -> i128 {
-    if epoch >= EMISSION2_EPOCH {
-        emission2_total(epoch)
-    } else {
-        epoch_emission(epoch)
-    }
-}
-
-#[cfg(test)]
-mod emission2_curve_tests {
-    use super::*;
-
-    #[test]
-    fn curve_activates_at_750_and_decays() {
-        //the documented 1,430,936,428/(epoch-20)^1.3 total, anchored (+72) so the
-        //epoch 750 activation emits the agreed ~232.4k AMA
-        assert_eq!(emission2_total(750) / 1_000_000_000, 232_445);
-        assert_eq!(emission2_total(1200) / 1_000_000_000, 131_762);
-        //strictly decreasing after activation
-        assert!(emission2_total(751) < emission2_total(750));
-        assert!(emission2_total(5000) < emission2_total(1200));
-        //the router switches exactly at EMISSION2_EPOCH, legacy curve before it
-        assert_eq!(epoch_emission_active(749), epoch_emission(749));
-        assert_eq!(epoch_emission_active(750), emission2_total(750));
-    }
-}
 
 pub fn call_set_emission_address(env: &mut crate::consensus::consensus_apply::ApplyEnv, args: Vec<Vec<u8>>) {
     if args.len() != 1 {
@@ -261,13 +173,9 @@ pub fn call_slash_trainer(env: &mut crate::consensus::consensus_apply::ApplyEnv,
 }
 
 //  * queued vault validator changes post once, first thing (the only promotion site)
-//  * emission split in half: vault APY vs solvers
-//  * vault APY paid from (this half + carried pool); leftover carries on
-//  * a 25% treasury tax on all payouts, FUNDED from the vault leftover (not minted
-//    on top) so issuance stays within the curve
-//  * emission curbed by participation (pflops): below SOLVER_PARTICIPATION_TARGET only
-//    pflops% pays, the rest accrues. always applies to the solver half; applies to
-//    vault APY too from PARTICIPATION_VAULT_EPOCH on
+//  * solvers are paid the UPOW_SCHEDULE amount curbed by participation (pflops): below
+//    SOLVER_PARTICIPATION_TARGET only pflops% pays and the rest accrues to the upow pool;
+//    after the schedule ends, payouts come from that pool until it is empty
 //  * validator set = every >=1m-stake vault validator + top 33 solvers
 pub fn next(env: &mut ApplyEnv) {
     let epoch_cur = env.caller_env.entry_epoch;
@@ -311,7 +219,7 @@ pub fn next(env: &mut ApplyEnv) {
         leaders.iter().cloned().filter(|(pk, _)| trainers_map.contains(pk)).collect();
     let total_sols: i128 = solvers.iter().map(|(_, count)| count).sum();
 
-    //--- participation (pflops) — computed up front so it can also curb vault APY ---
+    //--- participation (pflops) ---
     //at pflops >= SOLVER_PARTICIPATION_TARGET (100 PFLOPS) full emission pays; below that
     //only pflops% pays and the shortfall accrues, so a low-participation (bear) period
     //can't take the lion's share of easy emissions.
@@ -319,60 +227,16 @@ pub fn next(env: &mut ApplyEnv) {
     let pflops = net_pflops(env, total_score_all, height_in_epoch);
     let participation = pflops.clamp(SOLVER_PARTICIPATION_FLOOR, SOLVER_PARTICIPATION_TARGET);
 
-    //participation curbs the solver half always; it curbs vault APY only from
-    //PARTICIPATION_VAULT_EPOCH on. before that, vaults always pay full and only solvers
-    //are curbed; after it, low solver participation heavily reduces vault APY too.
-    let vault_reduction_pct: u64 = if epoch_cur >= PARTICIPATION_VAULT_EPOCH { participation as u64 } else { 100 };
-
     let mut report = consensus::bic::epoch_report::Report::new();
-    let vault_stakes;
-    if consensus::bic::vesting::active(env, epoch_cur) {
-        let pool = consensus::bic::vesting::pool(env, consensus::bic::vesting::UPOW_POOL_KEY);
-        let (scheduled, from_pool) = consensus::bic::vesting::scheduled_upow(epoch_cur - consensus::bic::vesting::fork_epoch(env));
-        let scheduled = if from_pool { scheduled.min(pool) } else { scheduled };
-        let budget = scheduled.checked_mul(participation).unwrap_or_else(|| panic_any("emission_overflow")) / SOLVER_PARTICIPATION_TARGET;
-        let paid = distribute_emissions_to_trainers(env, &solvers, budget, total_sols, &mut report);
-        let new_pool = if from_pool { pool - paid } else { pool + scheduled - paid };
-        kv_put(env, consensus::bic::vesting::UPOW_POOL_KEY, new_pool.to_string().as_bytes());
-        report.add(consensus::bic::vesting::UPOW_POOL_KEY, "upow_pool", new_pool - pool);
-        vault_stakes = consensus::bic::lockup_vault::close_matured_and_sum_stakes(env, epoch_next);
-    } else {
-        let epoch_total_emission = epoch_emission_active(epoch_cur);
-        let vault_half = epoch_total_emission / 2;
-        let solver_half = epoch_total_emission - vault_half;
-
-        //--- vault APY ---
-        let vault_pool = kv_get(env, VAULT_ACCRUED_POOL_KEY).and_then(|v| std::str::from_utf8(&v).ok().and_then(|s| s.parse::<i128>().ok())).unwrap_or(0);
-        let vault_budget = vault_half.checked_add(vault_pool).unwrap_or_else(|| panic_any("vault_budget_overflow"));
-        let vault_paid = consensus::bic::lockup_vault::pay_epoch_yield(env, epoch_cur, &trainers_map, vault_reduction_pct, vault_budget, &mut report);
-        let vault_leftover = vault_budget.checked_sub(vault_paid).unwrap_or_else(|| panic_any("vault_pool_underflow"));
-        vault_stakes = consensus::bic::lockup_vault::close_matured_and_sum_stakes(env, epoch_next);
-
-        //--- solver emission, curbed by participation ---
-        let solver_budget = solver_half.checked_mul(participation).unwrap_or_else(|| panic_any("emission_overflow")) / SOLVER_PARTICIPATION_TARGET;
-        let solver_paid = distribute_emissions_to_trainers(env, &solvers, solver_budget, total_sols, &mut report);
-        //the part of the solver half not paid (participation shortfall + rounding) accrues
-        let solver_accrued = solver_half.checked_sub(solver_paid).unwrap_or_else(|| panic_any("emission_overflow"));
-        if solver_accrued > 0 {
-            let _ = kv_increment(env, SOLVER_ACCRUED_POOL_KEY, solver_accrued);
-        }
-        report.add(SOLVER_ACCRUED_POOL_KEY, "solver_pool", solver_accrued);
-
-        //--- 25% network tax, charged AFTER all participation reductions so it tracks what
-        //was actually paid (vault_paid and solver_paid are already reduced). funded from the
-        //vault leftover so it never exceeds emission; capped at the leftover — payouts are
-        //never cut, the tax yields first. remaining leftover rolls into the vault pool. ---
-        let taxable = vault_paid.checked_add(solver_paid).unwrap_or_else(|| panic_any("emission_overflow"));
-        let nominal_tax = taxable.checked_mul(NETWORK_TAX_BPS).unwrap_or_else(|| panic_any("emission_overflow")) / 10_000;
-        let tax = nominal_tax.min(vault_leftover);
-        if tax > 0 {
-            let _ = kv_increment(env, &bcat(&[b"account:", TREASURY_DONATION_ADDRESS.as_slice(), b":balance:AMA"]), tax);
-            report.add(TREASURY_DONATION_ADDRESS.as_slice(), "tax", tax);
-        }
-        let new_vault_pool = vault_leftover - tax;
-        kv_put(env, VAULT_ACCRUED_POOL_KEY, new_vault_pool.to_string().as_bytes());
-        report.add(VAULT_ACCRUED_POOL_KEY, "vault_pool", new_vault_pool - vault_pool);
-    }
+    let pool = consensus::bic::vesting::pool(env, consensus::bic::vesting::UPOW_POOL_KEY);
+    let (scheduled, from_pool) = consensus::bic::vesting::scheduled_upow(epoch_cur.saturating_sub(consensus::bic::vesting::START_EPOCH));
+    let scheduled = if from_pool { scheduled.min(pool) } else { scheduled };
+    let budget = scheduled.checked_mul(participation).unwrap_or_else(|| panic_any("emission_overflow")) / SOLVER_PARTICIPATION_TARGET;
+    let paid = distribute_emissions_to_trainers(env, &solvers, budget, total_sols, &mut report);
+    let new_pool = if from_pool { pool - paid } else { pool + scheduled - paid };
+    kv_put(env, consensus::bic::vesting::UPOW_POOL_KEY, new_pool.to_string().as_bytes());
+    report.add(consensus::bic::vesting::UPOW_POOL_KEY, "upow_pool", new_pool - pool);
+    let vault_stakes = consensus::bic::lockup_vault::close_matured_and_sum_stakes(env, epoch_next);
     if !env.readonly {
         report.write(epoch_cur);
     }
@@ -385,34 +249,6 @@ pub fn next(env: &mut ApplyEnv) {
 
     update_difficulty_and_log_sols(env, epoch_cur, epoch_next, total_sols);
     clear_epoch_data(env);
-
-    if epoch_next == consensus::bic::protocol::snapshot_epoch(env) {
-        take_balance_snapshot(env);
-    }
-
-    if protocol::forkheight(env) > 0 && epoch_next == consensus::bic::vesting::fork_epoch(env) {
-        consensus::bic::vesting::execute_fork(env);
-    }
-}
-
-pub const BALANCE_SNAPSHOT_PREFIX: &[u8] = b"bic:epoch:balance_snapshot:";
-
-//every address with an AMA balance at the snapshot boundary: one key per address
-//holding its balance
-pub fn take_balance_snapshot(env: &mut ApplyEnv) {
-    let mut cursor: Vec<u8> = Vec::new();
-    while let Some((suffix, _)) = kv_get_next(env, b"account:", &cursor) {
-        if suffix.len() < 48 {
-            cursor = suffix;
-            continue;
-        }
-        let owner = suffix[..48].to_vec();
-        cursor = bcat(&[&owner, &[0xff]]);
-        let balance = consensus::bic::coin::balance(env, &owner, b"AMA");
-        if balance > 0 {
-            kv_put(env, &bcat(&[BALANCE_SNAPSHOT_PREFIX, &owner]), balance.to_string().as_bytes());
-        }
-    }
 }
 
 fn net_pflops(env: &mut ApplyEnv, total_sols: i128, height_in_epoch: i128) -> i128 {

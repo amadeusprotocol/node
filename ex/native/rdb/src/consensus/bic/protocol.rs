@@ -1,11 +1,8 @@
 use crate::consensus::bic::coin;
 use crate::consensus::consensus_kv;
 
-pub const FORKHEIGHT: u64 = 93_700_000;
-pub const FORKHEIGHT_TESTNET: u64 = 11_800_000;
-
-pub const SNAPSHOT_HEIGHT: u64 = 93_500_000;
-pub const SNAPSHOT_HEIGHT_TESTNET: u64 = 12_500_000;
+pub const FORKHEIGHT: u64 = 0;
+pub const FORKHEIGHT_TESTNET: u64 = 0;
 
 pub const BRIDGE_FORKHEIGHT: u64 = u64::MAX;
 pub const BRIDGE_FORKHEIGHT_TESTNET: u64 = 0;
@@ -16,10 +13,6 @@ pub fn riscv_enabled(env: &crate::consensus::consensus_apply::ApplyEnv) -> bool 
 
 pub fn bridge_forkheight(env: &crate::consensus::consensus_apply::ApplyEnv) -> u64 {
     if env.testnet { BRIDGE_FORKHEIGHT_TESTNET } else { BRIDGE_FORKHEIGHT }
-}
-
-pub fn snapshot_epoch(env: &crate::consensus::consensus_apply::ApplyEnv) -> u64 {
-    (if env.testnet { SNAPSHOT_HEIGHT_TESTNET } else { SNAPSHOT_HEIGHT }) / crate::consensus::bic::epoch::EPOCH_INTERVAL as u64
 }
 
 pub fn forkheight(env: &crate::consensus::consensus_apply::ApplyEnv) -> u64 {

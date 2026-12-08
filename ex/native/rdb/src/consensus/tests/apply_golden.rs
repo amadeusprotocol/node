@@ -12,7 +12,7 @@ use crate::consensus::tests::chain_harness::{new_wallet, Chain, Wallet};
 use crate::model::entry::{Entry, Header};
 use crate::model::tx::{Action, TX, TXU};
 
-pub(crate) const HEIGHT: u64 = 90_000_123;
+pub(crate) const HEIGHT: u64 = 94_000_123;
 
 pub(crate) fn txu(signer: &Wallet, nonce: u64, contract: &[u8], function: &[u8], args: Vec<Vec<u8>>) -> TXU {
     txu_attached(signer, nonce, contract, function, args, None)
@@ -316,6 +316,6 @@ fn mainnet_contract_calls_are_pinned() {
     assert_eq!(hex(&a), GOLDEN_MAINNET_CONTRACTS, "mainnet apply_entry output changed");
 }
 
-const GOLDEN_MAINNET_CONTRACTS: &str = "4c7e8e3add2a023f15812deb3da198b89a468fe2fc2b965740ca75c3b534901a";
-const GOLDEN: &str = "e1e19f30a85f0f9be9233d87fc2db1b1b85e50ea913bfd19d6beedae919dc884";
-const GOLDEN_EXTENDED: &str = "843b624e3b9ebeaa80e4fb8ab68529a29505077fbdf0225828ce1914ac611b5d";
+const GOLDEN_MAINNET_CONTRACTS: &str = "4414070f5d511d2dacb461a47e74d131d002267fa8182e43e28efcbd2713e540";
+const GOLDEN: &str = "888bcfab3ff7b2420b43bd23982407f10932903921e76450c6e478e777dba5d7";
+const GOLDEN_EXTENDED: &str = "1b538d83cf04e40135a7129ce53781ff27ac9e003edae14daac53eece51c5580";

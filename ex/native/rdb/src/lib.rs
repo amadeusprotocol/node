@@ -1135,13 +1135,13 @@ fn protocol_constants<'a>(env: Env<'a>) -> Term<'a> {
 }
 
 #[rustler::nif]
-fn protocol_epoch_emission<'a>(env: Env<'a>, epoch: u64, testnet: bool) -> i128 {
-    crate::consensus::bic::vesting::reported_emission(epoch, testnet)
+fn protocol_epoch_emission<'a>(env: Env<'a>, epoch: u64) -> i128 {
+    crate::consensus::bic::vesting::reported_emission(epoch)
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
-fn protocol_circulating_without_burn<'a>(env: Env<'a>, epoch: u64, testnet: bool) -> i128 {
-    crate::consensus::bic::vesting::reported_issuance(epoch, testnet)
+fn protocol_circulating_without_burn<'a>(env: Env<'a>, epoch: u64) -> i128 {
+    crate::consensus::bic::vesting::reported_issuance(epoch)
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]

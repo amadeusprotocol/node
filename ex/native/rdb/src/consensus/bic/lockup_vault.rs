@@ -2,7 +2,7 @@ use crate::bcat;
 use crate::consensus::bic::coin::balance;
 use crate::consensus::consensus_apply::ApplyEnv;
 use crate::consensus::consensus_kv::{kv_delete, kv_exists, kv_get, kv_get_next, kv_increment, kv_put};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::panic::panic_any;
 use vecpak::{decode, encode, Term};
 
@@ -38,7 +38,6 @@ fn require_pop(env: &mut ApplyEnv, pk: &[u8]) {
     }
 }
 
-pub const APY_EPOCH_DENOM: i128 = 6_307_200; //10_000 bps x 630.72 epochs per 365 day year
 
 const VAULT_KEY_PREFIX: &[u8] = b"bic:lockup_vault:vault:";
 const VALIDATOR_COMMISSION_KEY_PREFIX: &[u8] = b"bic:lockup_vault:validator_commission:";
@@ -77,12 +76,6 @@ pub struct Vault {
 }
 
 impl Vault {
-    //the payout address alone decides yield routing: unset, yield accrues (compounds)
-    //into the vault; set, it distributes there
-    pub fn accrues_to_vault(&self) -> bool {
-        self.payout_address.is_none()
-    }
-
     //validator changes (set or clear) queue for VALIDATOR_CHANGE_QUEUE_EPOCHS;
     //a queued change with validator_pending = None is a clear
     pub fn validator_for_epoch(&self, epoch: u64) -> Option<&Vec<u8>> {
@@ -284,109 +277,10 @@ pub fn commission_bps_for_epoch(env: &mut ApplyEnv, validator: &[u8], epoch: u64
     }
 }
 
-//pays the ending epoch's yield for every vault whose backing validator is in the
-//epoch's set (the set already excludes validators slashed during the epoch).
-//promotion has already run (promote_pending_validators is first in epoch::next),
-//so this reads vault.validator directly. unlocking vaults still earn (they keep
-//backing their validator until withdrawn). yield is due on amount+accrued —
-//everything locked in the vault earns. the backing validator's commission is
-//skimmed off each payout (routed via its emission_address when set); the net
-//routes per accrues_to_vault: to the payout address if one is set, else
-//compounding into the vault. reduction_pct scales payouts (100 = full). pays at
-//most budget, pro rata if the dues exceed it. returns the total GROSS paid
-//(net + commission), which draws down the budget; the caller handles the network
-//tax and accrued-pool accounting.
-pub fn pay_epoch_yield(
-    env: &mut ApplyEnv,
-    epoch: u64,
-    validators: &HashSet<Vec<u8>>,
-    reduction_pct: u64,
-    budget: i128,
-    report: &mut crate::consensus::bic::epoch_report::Report,
-) -> i128 {
-    if budget <= 0 || reduction_pct == 0 {
-        return 0;
-    }
-    let mut entries: Vec<(Vec<u8>, Vault, i128)> = Vec::new();
-    let mut due_total: i128 = 0;
-    let mut cursor: Vec<u8> = Vec::new();
-    while let Some((suffix, bytes)) = kv_get_next(env, VAULT_KEY_PREFIX, &cursor) {
-        cursor = suffix.clone();
-        let term = decode(&bytes).unwrap_or_else(|_| panic_any("invalid_vault_data"));
-        let vault = Vault::from_term(&term);
-        let backed = match &vault.validator {
-            Some(v) => v.clone(),
-            None => continue,
-        };
-        if !validators.contains(&backed) {
-            continue;
-        }
-        let base = vault.amount.checked_add(vault.accrued).unwrap_or_else(|| panic_any("vault_amount_overflow"));
-        let due = base.checked_mul(vault.rate_bps as i128).unwrap_or_else(|| panic_any("yield_overflow")) / APY_EPOCH_DENOM;
-        let due = due.checked_mul(reduction_pct.min(100) as i128).unwrap_or_else(|| panic_any("yield_overflow")) / 100;
-        if due > 0 {
-            due_total = due_total.checked_add(due).unwrap_or_else(|| panic_any("yield_overflow"));
-            entries.push((bcat(&[VAULT_KEY_PREFIX, &suffix]), vault, due));
-        }
-    }
-    if due_total == 0 {
-        return 0;
-    }
-
-    let mut commissions: HashMap<Vec<u8>, u64> = HashMap::new();
-    let mut paid_total: i128 = 0;
-    for (key, mut vault, due) in entries {
-        let pay = if due_total > budget {
-            due.checked_mul(budget).unwrap_or_else(|| panic_any("yield_overflow")) / due_total
-        } else {
-            due
-        };
-        if pay <= 0 {
-            continue;
-        }
-
-        let validator = vault.validator.as_ref().unwrap_or_else(|| panic_any("invalid_vault_data")).clone();
-        let bps = match commissions.get(&validator) {
-            Some(bps) => *bps,
-            None => {
-                let bps = commission_bps_for_epoch(env, &validator, epoch).min(10_000);
-                commissions.insert(validator.clone(), bps);
-                bps
-            }
-        };
-        let commission = pay.checked_mul(bps as i128).unwrap_or_else(|| panic_any("yield_overflow")) / 10_000;
-        if commission > 0 {
-            let emission_address = kv_get(env, &bcat(&[b"account:", &validator, b":attribute:emission_address"]));
-            let credited = emission_address.unwrap_or_else(|| validator.clone());
-            let balance_key = bcat(&[b"account:", &credited, b":balance:AMA"]);
-            kv_increment(env, &balance_key, commission);
-            report.add(&credited, "commission", commission);
-        }
-
-        let net = pay - commission;
-        if net > 0 {
-            if vault.accrues_to_vault() {
-                vault.accrued = vault.accrued.checked_add(net).unwrap_or_else(|| panic_any("vault_amount_overflow"));
-                store_vault(env, &key, &vault);
-                let owner_end = VAULT_KEY_PREFIX.len() + 48;
-                if key.len() >= owner_end {
-                    report.add(&key[VAULT_KEY_PREFIX.len()..owner_end], "interest_compounded", net);
-                }
-            } else {
-                let addr = vault.payout_address.as_ref().unwrap_or_else(|| panic_any("invalid_vault_data")).clone();
-                kv_increment(env, &bcat(&[b"account:", &addr, b":balance:AMA"]), net);
-                report.add(&addr, "interest", net);
-            }
-        }
-        paid_total = paid_total.checked_add(pay).unwrap_or_else(|| panic_any("yield_overflow"));
-    }
-    paid_total
-}
-
 //posts every queued validator change due by `epoch` (the epoch being entered).
 //this is the ONLY place promotion persists — it runs FIRST in epoch::next, so
 //mid-epoch state never carries a due-but-unposted change and everything downstream
-//(yield, stakes, user calls) reads vault.validator / the pending fields directly.
+//(stakes, user calls) reads vault.validator / the pending fields directly.
 pub fn promote_pending_validators(env: &mut ApplyEnv, epoch: u64) {
     let mut cursor: Vec<u8> = Vec::new();
     while let Some((suffix, bytes)) = kv_get_next(env, VAULT_KEY_PREFIX, &cursor) {
@@ -402,33 +296,12 @@ pub fn promote_pending_validators(env: &mut ApplyEnv, epoch: u64) {
     }
 }
 
-//single post-pay boundary scan: closes every unlocked vault whose window has elapsed
+//single boundary scan: closes every unlocked vault whose window has elapsed
 //(unlock_at_epoch <= `epoch`, the epoch being entered) by crediting amount+accrued to
 //its owner and deleting it, and sums amount+accrued per backing validator over the
 //vaults that remain — matured vaults are closed and thus excluded from stake in the
 //same pass. promotion has already run, so this reads vault.validator directly.
 //BTreeMap keeps iteration deterministic across nodes.
-fn all_vaults(env: &mut ApplyEnv) -> Vec<(Vec<u8>, Vault)> {
-    let mut out = Vec::new();
-    let mut cursor: Vec<u8> = Vec::new();
-    while let Some((suffix, bytes)) = kv_get_next(env, VAULT_KEY_PREFIX, &cursor) {
-        cursor = suffix.clone();
-        if suffix.len() < 48 {
-            panic_any("invalid_vault_key")
-        }
-        out.push((suffix[..48].to_vec(), Vault::from_term(&decode(&bytes).unwrap_or_else(|_| panic_any("invalid_vault_data")))));
-    }
-    out
-}
-
-pub fn vault_owners(env: &mut ApplyEnv) -> Vec<Vec<u8>> {
-    all_vaults(env).into_iter().map(|(owner, _)| owner).collect()
-}
-
-pub fn total_vaulted(env: &mut ApplyEnv) -> i128 {
-    all_vaults(env).iter().map(|(_, v)| v.held()).sum()
-}
-
 pub fn close_matured_and_sum_stakes(env: &mut ApplyEnv, epoch: u64) -> BTreeMap<Vec<u8>, i128> {
     let mut stakes: BTreeMap<Vec<u8>, i128> = BTreeMap::new();
     let mut cursor: Vec<u8> = Vec::new();
@@ -557,8 +430,7 @@ const CREATE_KEYS: &[&[u8]] = &[b"amount", b"tier", b"validator", b"payout_addre
 //  tier           (bin,  required) — "og" | "3m" | "6m" | "12m"
 //  validator      (bin pk, optional) — enters the 2-epoch validator queue, same
 //                 as a later set_validator (not live until it posts)
-//  payout_address (bin pk, optional) — where yield distributes; when unset, yield
-//                 accrues (compounds) into the vault
+//  payout_address (bin pk, optional) — recorded on the vault
 //  owner          (bin pk, optional) — who the vault is keyed under and controlled
 //                 by; defaults to the caller. lets a treasury fund a vault held by
 //                 a beneficiary. the caller is always the one debited.
@@ -653,42 +525,6 @@ pub fn call_create(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
 
     let vault_index = kv_increment(env, &bcat(&[b"bic:lockup_vault:unique_index"]), 1);
     let key = vault_key(&owner, vault_index.to_string().as_bytes());
-    store_vault(env, &key, &vault);
-}
-
-pub fn add_vesting(env: &mut ApplyEnv, owner: &[u8], amount: i128, start_epoch: u64, end_epoch: u64) {
-    if amount <= 0 {
-        return;
-    }
-    let existing = vaults_by_owner(env, owner)
-        .into_iter()
-        .find(|(_, v)| v.vest_end_epoch == Some(end_epoch) && v.mature_epoch == start_epoch && v.claimed == 0);
-    let (key, vault) = match existing {
-        Some((index, mut v)) => {
-            v.amount = v.amount.checked_add(amount).unwrap_or_else(|| panic_any("vault_amount_overflow"));
-            (vault_key(owner, &index), v)
-        }
-        None => {
-            let index = kv_increment(env, &bcat(&[b"bic:lockup_vault:unique_index"]), 1);
-            let v = Vault {
-                vault_type: b"vest".to_vec(),
-                amount,
-                accrued: 0,
-                rate_bps: 0,
-                created_epoch: env.caller_env.entry_epoch,
-                mature_epoch: start_epoch,
-                payout_address: None,
-                validator: None,
-                validator_pending: None,
-                validator_pending_epoch: None,
-                unlock_start_epoch: None,
-                unlock_at_epoch: None,
-                vest_end_epoch: Some(end_epoch),
-                claimed: 0,
-            };
-            (vault_key(owner, index.to_string().as_bytes()), v)
-        }
-    };
     store_vault(env, &key, &vault);
 }
 
@@ -824,8 +660,7 @@ pub fn call_extend_lock(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     store_vault(env, &key, &vault);
 }
 
-//sets the caller's validator commission in bps (0..=10000), skimmed off the yield
-//of every vault backing it. cuts (and no-ops) apply instantly; raises queue for
+//sets the caller's validator commission in bps (0..=10000). cuts (and no-ops) apply instantly; raises queue for
 //COMMISSION_RAISE_QUEUE_EPOCHS. re-setting the current rate cancels a queued raise.
 //args: [bps].
 pub fn call_set_commission(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
