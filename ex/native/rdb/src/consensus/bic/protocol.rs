@@ -1,7 +1,7 @@
 use crate::consensus::bic::coin;
 use crate::consensus::consensus_kv;
 
-pub const FORKHEIGHT: u64 = 0;
+pub const FORKHEIGHT: u64 = 94_400_000;
 pub const FORKHEIGHT_TESTNET: u64 = 0;
 
 pub const BRIDGE_FORKHEIGHT: u64 = u64::MAX;

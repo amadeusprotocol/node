@@ -249,6 +249,10 @@ pub fn next(env: &mut ApplyEnv) {
 
     update_difficulty_and_log_sols(env, epoch_cur, epoch_next, total_sols);
     clear_epoch_data(env);
+
+    if consensus::bic::protocol::forkheight(env) > 0 && epoch_next == consensus::bic::vesting::fork_epoch(env) {
+        consensus::bic::vesting::execute_fork(env);
+    }
 }
 
 fn net_pflops(env: &mut ApplyEnv, total_sols: i128, height_in_epoch: i128) -> i128 {

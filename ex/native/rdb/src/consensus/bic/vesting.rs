@@ -1,6 +1,8 @@
-use crate::consensus::bic::{epoch, lockup_vault};
+use crate::bcat;
+use crate::consensus::bic::{coin, epoch, lockup_vault, protocol};
 use crate::consensus::consensus_apply::ApplyEnv;
-use crate::consensus::consensus_kv::kv_get;
+use crate::consensus::consensus_kv::{kv_get, kv_increment};
+use std::panic::panic_any;
 
 const AMA: i128 = 1_000_000_000;
 
@@ -69,4 +71,55 @@ pub fn reported_issuance(epoch: u64) -> i128 {
 
 pub fn pool(env: &mut ApplyEnv, key: &[u8]) -> i128 {
     kv_get(env, key).and_then(|v| std::str::from_utf8(&v).ok().and_then(|s| s.parse::<i128>().ok())).unwrap_or(0)
+}
+
+pub const TREASURY_LOCK: i128 = 162_723_109_374_848_037;
+pub const TREASURY_VAULT_TOPUP: i128 = 2_876_890_625_151_963;
+pub const TREASURY_VAULT_CLIFF_EPOCH: u64 = 1665;
+pub const TREASURY_LOCK_VAULT: i128 = 1_000_000 * AMA;
+pub const TREASURY_LOCK_START_EPOCH: u64 = 1042;
+pub const TREASURY_LOCK_END_EPOCH: u64 = 1042 + 3111;
+
+pub const TGE_EPOCH: u64 = 1042;
+pub const TGE_CLIFF_LOCKS: [i128; 4] = [14_400_000 * AMA, 5_000_000 * AMA, 2_872_301_960_000_000, 2_000_000 * AMA];
+pub const OPERATIONS: &str = "6969GaCysicYUFd6JQhxG1QPwRvXdTGtWVCCAEgM6Kq1jcSMX7RySrSFU9WRHWbJyE";
+pub const OPERATIONS_LIQUID: i128 = AMA;
+
+pub const FNF_BUYER: &str = "6XW9wFgkjKfVWN9Mx3vo828SYmEe5LiGv7BuKYbGDAXuA8a2VLx2Leo3AoVpnXkXWD";
+pub const FNF_BUYER_ALLOCATION: i128 = 3_372_238_260_000_000;
+pub const FNF_BUYER_SCALED: i128 = 1_413_307_097_934_121;
+pub const INVESTOR_VEST_END_EPOCH: u64 = 2910;
+pub const MINER_VEST_END_EPOCH: u64 = 4154;
+
+pub fn fork_epoch(env: &ApplyEnv) -> u64 {
+    protocol::forkheight(env) / epoch::EPOCH_INTERVAL as u64
+}
+
+pub fn execute_fork(env: &mut ApplyEnv) {
+    let tdon = epoch::TREASURY_DONATION_ADDRESS.as_slice();
+    let liquid = TREASURY_LOCK.min(coin::balance(env, tdon, b"AMA")).max(0);
+    kv_increment(env, &bcat(&[b"account:", tdon, b":balance:AMA"]), -liquid);
+    let total = liquid + lockup_vault::take_from_vesting_vault(env, tdon, TREASURY_VAULT_CLIFF_EPOCH, TREASURY_VAULT_CLIFF_EPOCH, TREASURY_VAULT_TOPUP);
+    let vaults = if total > 0 { (total / TREASURY_LOCK_VAULT).max(1) } else { 0 };
+    for i in 0..vaults {
+        let amount = if i + 1 == vaults { total - TREASURY_LOCK_VAULT * (vaults - 1) } else { TREASURY_LOCK_VAULT };
+        lockup_vault::insert_vesting(env, tdon, amount, TREASURY_LOCK_START_EPOCH, TREASURY_LOCK_END_EPOCH);
+    }
+
+    let operations = bs58::decode(OPERATIONS).into_vec().unwrap_or_else(|_| panic_any("invalid_operations"));
+    let remainder = (coin::balance(env, &operations, b"AMA") - TGE_CLIFF_LOCKS.iter().sum::<i128>() - OPERATIONS_LIQUID).max(0);
+    for amount in TGE_CLIFF_LOCKS.into_iter().chain([remainder]) {
+        let locked = amount.min(coin::balance(env, &operations, b"AMA") - OPERATIONS_LIQUID).max(0);
+        if locked > 0 {
+            kv_increment(env, &bcat(&[b"account:", &operations, b":balance:AMA"]), -locked);
+            lockup_vault::insert_vesting(env, &operations, locked, TGE_EPOCH, TGE_EPOCH);
+        }
+    }
+
+    let buyer = bs58::decode(FNF_BUYER).into_vec().unwrap_or_else(|_| panic_any("invalid_fnf_buyer"));
+    let scaled = lockup_vault::take_from_vesting_vault(env, &buyer, TREASURY_VAULT_CLIFF_EPOCH, MINER_VEST_END_EPOCH, FNF_BUYER_SCALED);
+    if scaled > 0 {
+        let topup = lockup_vault::take_from_vesting_vault(env, tdon, TREASURY_VAULT_CLIFF_EPOCH, TREASURY_VAULT_CLIFF_EPOCH, FNF_BUYER_ALLOCATION - scaled);
+        lockup_vault::insert_vesting(env, &buyer, scaled + topup, TREASURY_VAULT_CLIFF_EPOCH, INVESTOR_VEST_END_EPOCH);
+    }
 }

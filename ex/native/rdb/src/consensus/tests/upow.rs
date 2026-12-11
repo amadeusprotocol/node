@@ -296,6 +296,111 @@ fn a_vesting_create_takes_the_same_owner_validator_and_payout_args_as_any_vault(
 }
 
 #[test]
+fn the_fork_locks_the_treasury_float_and_tops_it_up_from_the_treasury_vault_into_one_million_vaults() {
+    use crate::consensus::bic::protocol::FORKHEIGHT;
+    use crate::consensus::bic::vesting::{OPERATIONS, OPERATIONS_LIQUID, TGE_CLIFF_LOCKS, TGE_EPOCH, TREASURY_LOCK, TREASURY_LOCK_END_EPOCH, TREASURY_LOCK_START_EPOCH, TREASURY_LOCK_VAULT, TREASURY_VAULT_CLIFF_EPOCH, TREASURY_VAULT_TOPUP};
+    let mint = 295_396_656_688_077_200i128;
+    for (held, minted, locked) in [
+        (262_303_602_308_926_100i128, mint, TREASURY_LOCK + TREASURY_VAULT_TOPUP),
+        (2_500_000 * AMA, AMA, 2_500_001 * AMA),
+        (400_000 * AMA, 0, 400_000 * AMA),
+        (0, 0, 0),
+    ] {
+        let mut chain = Chain::new();
+        let solver = new_wallet();
+        chain.fund(TREASURY_DONATION_ADDRESS, held);
+        let operations = bs58::decode(OPERATIONS).into_vec().unwrap();
+        let ops_held = if minted == mint { 24_691_809_025_921_915i128 } else { held / 100 };
+        chain.fund(&operations, ops_held);
+        if minted > 0 {
+            put_vesting(&chain, TREASURY_DONATION_ADDRESS, 1_000_000, minted, TREASURY_VAULT_CLIFF_EPOCH, TREASURY_VAULT_CLIFF_EPOCH);
+        }
+        chain.put(b"bic:epoch:diff_bits", b"24");
+        chain.put(&bcat(&[b"bic:epoch:validators:height:", format!("{:012}", 0).as_bytes()]), &crate::consensus::bic::list_of_binaries_to_vecpak(vec![solver.pk.to_vec()]));
+        at_epoch_end(&mut chain, FORKHEIGHT / 100_000 - 1);
+        mainnet_next(&chain);
+        chain.advance_blocks(1);
+
+        let all = vesting_vaults(&chain, TREASURY_DONATION_ADDRESS);
+        let cliff: i128 = all.iter().filter(|(_, v)| v.mature_epoch == TREASURY_VAULT_CLIFF_EPOCH).map(|(_, v)| v.amount).sum();
+        assert!(all.iter().all(|(_, v)| v.vest_end_epoch != Some(TGE_EPOCH)));
+        let mut tge: Vec<i128> = vesting_vaults(&chain, &operations)
+            .into_iter()
+            .map(|(_, v)| {
+                assert_eq!((v.mature_epoch, v.vest_end_epoch, v.claimed), (TGE_EPOCH, Some(TGE_EPOCH), 0));
+                v.amount
+            })
+            .collect();
+        tge.sort();
+        let tge_total: i128 = tge.iter().sum();
+        assert_eq!(chain.balance(&operations) + tge_total, ops_held);
+        assert_eq!(chain.balance(&operations), ops_held.min(OPERATIONS_LIQUID));
+        let mut vaults: Vec<i128> = all
+            .iter()
+            .filter(|(_, v)| v.mature_epoch != TREASURY_VAULT_CLIFF_EPOCH && v.vest_end_epoch != Some(TGE_EPOCH))
+            .map(|(_, v)| {
+                assert_eq!((v.mature_epoch, v.vest_end_epoch, v.claimed, v.rate_bps, v.validator.clone()), (TREASURY_LOCK_START_EPOCH, Some(TREASURY_LOCK_END_EPOCH), 0, 0, None));
+                v.amount
+            })
+            .collect();
+        vaults.sort();
+        assert_eq!(vaults.iter().sum::<i128>(), locked);
+        assert_eq!(chain.balance(TREASURY_DONATION_ADDRESS) + cliff + locked, held + minted);
+        let count = (locked / TREASURY_LOCK_VAULT).max(if locked > 0 { 1 } else { 0 }) as usize;
+        assert_eq!(vaults.len(), count);
+        if count > 1 {
+            assert!(vaults[..count - 1].iter().all(|a| *a == TREASURY_LOCK_VAULT));
+            assert!(vaults[count - 1] >= TREASURY_LOCK_VAULT && vaults[count - 1] < 2 * TREASURY_LOCK_VAULT);
+        }
+        if minted == mint {
+            assert_eq!((locked, count, vaults[count - 1]), (165_600_000 * AMA, 165, 1_600_000 * AMA));
+            let mut expected = TGE_CLIFF_LOCKS.to_vec();
+            expected.push(ops_held - 24_272_301_960_000_000 - OPERATIONS_LIQUID);
+            expected.sort();
+            assert_eq!((tge, expected[0]), (expected.clone(), 419_506_065_921_915));
+            assert_eq!((chain.balance(TREASURY_DONATION_ADDRESS), cliff), (held - TREASURY_LOCK, mint - TREASURY_VAULT_TOPUP));
+        }
+    }
+}
+
+#[test]
+fn the_fork_makes_the_fnf_buyer_whole_on_investor_terms_from_the_treasury_vault() {
+    use crate::consensus::bic::protocol::FORKHEIGHT;
+    use crate::consensus::bic::vesting::{FNF_BUYER, FNF_BUYER_ALLOCATION, FNF_BUYER_SCALED, INVESTOR_VEST_END_EPOCH, MINER_VEST_END_EPOCH, TREASURY_VAULT_CLIFF_EPOCH};
+    let buyer = bs58::decode(FNF_BUYER).into_vec().unwrap();
+    let mint = 292_519_766_062_925_240i128;
+    for (held, expected) in [
+        (Some(1_746_101_667_368_708i128), vec![(332_794_569_434_587i128, MINER_VEST_END_EPOCH), (FNF_BUYER_ALLOCATION, INVESTOR_VEST_END_EPOCH)]),
+        (Some(1_000 * AMA), vec![(FNF_BUYER_ALLOCATION, INVESTOR_VEST_END_EPOCH)]),
+        (None, vec![]),
+    ] {
+        let mut chain = Chain::new();
+        let solver = new_wallet();
+        put_vesting(&chain, TREASURY_DONATION_ADDRESS, 1_000_000, mint, TREASURY_VAULT_CLIFF_EPOCH, TREASURY_VAULT_CLIFF_EPOCH);
+        if let Some(amount) = held {
+            put_vesting(&chain, &buyer, 1_000_001, amount, TREASURY_VAULT_CLIFF_EPOCH, MINER_VEST_END_EPOCH);
+        }
+        chain.put(b"bic:epoch:diff_bits", b"24");
+        chain.put(&bcat(&[b"bic:epoch:validators:height:", format!("{:012}", 0).as_bytes()]), &crate::consensus::bic::list_of_binaries_to_vecpak(vec![solver.pk.to_vec()]));
+        at_epoch_end(&mut chain, FORKHEIGHT / 100_000 - 1);
+        mainnet_next(&chain);
+        chain.advance_blocks(1);
+
+        let mut vaults: Vec<(i128, u64)> = vesting_vaults(&chain, &buyer).into_iter().map(|(_, v)| (v.amount, v.vest_end_epoch.unwrap())).collect();
+        vaults.sort();
+        assert_eq!(vaults, expected);
+        let treasury: i128 = vesting_vaults(&chain, TREASURY_DONATION_ADDRESS).iter().filter(|(_, v)| v.vest_end_epoch == Some(TREASURY_VAULT_CLIFF_EPOCH)).map(|(_, v)| v.amount).sum();
+        let ecosystem: i128 = vesting_vaults(&chain, TREASURY_DONATION_ADDRESS).iter().filter(|(_, v)| v.vest_end_epoch != Some(TREASURY_VAULT_CLIFF_EPOCH)).map(|(_, v)| v.amount).sum();
+        let after: i128 = vaults.iter().map(|(a, _)| a).sum();
+        assert_eq!(treasury + ecosystem + after, mint + held.unwrap_or(0));
+        if held == Some(1_746_101_667_368_708) {
+            assert_eq!(mint - ecosystem - treasury, FNF_BUYER_ALLOCATION - FNF_BUYER_SCALED);
+            assert_eq!(FNF_BUYER_ALLOCATION - FNF_BUYER_SCALED, 1_958_931_162_065_879);
+        }
+    }
+}
+
+#[test]
 fn a_validator_needs_a_registered_pop_to_enter_the_set() {
     use crate::consensus::bic::epoch::kv_get_trainers;
     let mut chain = Chain::new();

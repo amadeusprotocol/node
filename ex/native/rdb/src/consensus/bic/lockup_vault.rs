@@ -554,6 +554,41 @@ pub fn call_create(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     store_vault(env, &key, &vault);
 }
 
+pub fn insert_vesting(env: &mut ApplyEnv, owner: &[u8], amount: i128, start_epoch: u64, end_epoch: u64) {
+    let vault = Vault {
+        vault_type: b"vest".to_vec(),
+        amount,
+        accrued: 0,
+        rate_bps: 0,
+        created_epoch: env.caller_env.entry_epoch,
+        mature_epoch: start_epoch,
+        payout_address: None,
+        validator: None,
+        validator_pending: None,
+        validator_pending_epoch: None,
+        unlock_start_epoch: None,
+        unlock_at_epoch: None,
+        vest_end_epoch: Some(end_epoch),
+        claimed: 0,
+    };
+    let vault_index = kv_increment(env, &bcat(&[b"bic:lockup_vault:unique_index"]), 1);
+    store_vault(env, &vault_key(owner, vault_index.to_string().as_bytes()), &vault);
+}
+
+pub fn take_from_vesting_vault(env: &mut ApplyEnv, owner: &[u8], start_epoch: u64, end_epoch: u64, amount: i128) -> i128 {
+    let found = vaults_by_owner(env, owner).into_iter().find(|(_, v)| v.mature_epoch == start_epoch && v.vest_end_epoch == Some(end_epoch));
+    let Some((index, mut vault)) = found else { return 0 };
+    let taken = amount.min(vault.amount - vault.claimed).max(0);
+    vault.amount -= taken;
+    let key = vault_key(owner, &index);
+    if vault.amount == vault.claimed {
+        kv_delete(env, &key);
+    } else {
+        store_vault(env, &key, &vault);
+    }
+    taken
+}
+
 pub fn call_claim(env: &mut ApplyEnv, args: Vec<Vec<u8>>) {
     if args.len() != 1 {
         panic_any("invalid_args")
